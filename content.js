@@ -1,0 +1,761 @@
+// AlbumGrab engine - injected into the page by the side panel.
+// It FINDS photos and hands each one to the AlbumGrab panel, which saves it.
+// Modes:
+//   viewer : steps through the photo viewer one photo at a time (Facebook, Instagram) - full quality
+//   reddit : reads Reddit's own JSON data (subreddit / user / post) - original files, galleries included
+//   page   : every large image on the page (any website), optionally auto-scrolling to load more
+(() => {
+  if (window.__albumGrabV2) return;
+  window.__albumGrabV2 = true;
+
+  const S = {
+    running: false, stop: false, paused: false, finished: false,
+    found: 0, done: 0, skipped: 0, failed: 0, videos: 0, phase: 'Ready'
+  };
+  let job = null; // { id, opts }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const host = location.hostname;
+  const SITE = /(^|\.)facebook\.com$/.test(host) ? 'facebook'
+    : /(^|\.)instagram\.com$/.test(host) ? 'instagram'
+    : /(^|\.)reddit\.com$/.test(host) ? 'reddit'
+    : 'generic';
+
+  // ---------- helpers ----------
+  function cleanTitle() {
+    if (SITE === 'reddit') {
+      const m = location.pathname.match(/^\/(r|u|user)\/([^/]+)/i);
+      if (m) return (m[1].toLowerCase() === 'r' ? 'r-' : 'u-') + m[2];
+    }
+    let t = document.title.replace(/^\(\d+\+?\)\s*/, '').trim();
+    t = t.replace(/\s+[|•–—-]\s+[^|•–—-]{1,45}$/, '').trim();
+    if (!t || /^(facebook|instagram|reddit)$/i.test(t)) {
+      // Facebook photo viewer pages are just titled "Facebook" - use the profile name in the URL if possible
+      const seg = location.pathname.split('/').filter(Boolean)[0];
+      if (seg && !/^(photo|photo\.php|p|reel|media|groups)$/.test(seg)) return seg;
+      return SITE === 'generic' ? host : SITE + ' photos';
+    }
+    return t.slice(0, 80);
+  }
+
+  function bestFromSrcset(srcset) {
+    let best = null, bestW = -1;
+    for (const part of srcset.split(/,\s+(?=\S)/)) {
+      const [u, d] = part.trim().split(/\s+/);
+      if (!u) continue;
+      const w = d ? parseFloat(d) * (d.endsWith('x') ? 1000 : 1) : 0;
+      if (w > bestW) { bestW = w; best = u; }
+    }
+    return best;
+  }
+
+  function bestSrc(img) {
+    const ss = img.getAttribute('srcset');
+    if (ss) { const b = bestFromSrcset(ss); if (b) return new URL(b, location.href).href; }
+    return img.currentSrc || img.src || '';
+  }
+
+  function upgrade(url) {
+    try {
+      const u = new URL(url, location.href);
+      if (u.hostname === 'preview.redd.it') return `https://i.redd.it${u.pathname}`;
+      if (u.hostname === 'pbs.twimg.com' && u.pathname.startsWith('/media/')) { u.searchParams.set('name', 'orig'); return u.href; }
+      if (u.hostname === 'i.pinimg.com') { u.pathname = u.pathname.replace(/^\/\d+x\d*\//, '/736x/'); return u.href; }
+      if (u.hostname === 'i.imgur.com') { u.pathname = u.pathname.replace(/^\/([A-Za-z0-9]{7})[smltbh]\.(\w+)$/, '/$1.$2'); return u.href; }
+      return u.href;
+    } catch (e) { return url; }
+  }
+
+  function visible(el) {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0';
+  }
+
+  async function waitFor(fn, timeout = 10000, step = 200) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeout) {
+      if (S.stop) return null;
+      const v = fn();
+      if (v) return v;
+      await sleep(step);
+    }
+    return null;
+  }
+
+  async function gate() {
+    while (S.paused && !S.stop) { S.phase = 'Paused'; report(); await sleep(300); }
+  }
+
+  function pressRight() {
+    const targets = [document.activeElement, document.body, document];
+    for (const t of targets) {
+      if (!t) continue;
+      for (const type of ['keydown', 'keyup']) {
+        t.dispatchEvent(new KeyboardEvent(type, { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, which: 39, bubbles: true, cancelable: true }));
+      }
+    }
+  }
+
+  // ---------- talking to the panel ----------
+  let lastReport = 0;
+  function report(force) {
+    renderOverlay();
+    const now = Date.now();
+    if (!force && now - lastReport < 250) return;
+    lastReport = now;
+    chrome.runtime.sendMessage({ type: 'ag-progress', jobId: job && job.id, state: { ...S } }).catch(() => {});
+  }
+
+  // Send one photo to the panel and wait until it is saved (or skipped).
+  async function emit(url, meta = {}) {
+    await gate();
+    if (S.stop) return;
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: 'ag-item', jobId: job.id, url,
+        meta: { album: job.album, pageUrl: location.href, site: SITE, ...meta }
+      });
+      if (!res) throw new Error('no panel');
+      if (res.status === 'saved') S.done++;
+      else if (res.status === 'skipped') S.skipped++;
+      else S.failed++;
+    } catch (e) {
+      S.stop = true;
+      S.phase = 'The AlbumGrab panel was closed - stopped.';
+    }
+    report();
+  }
+
+  // ---------- on-page overlay ----------
+  let overlay = null;
+  function renderOverlay() {
+    if (!job || !job.opts.overlay) return;
+    if (!overlay || !document.documentElement.contains(overlay)) {
+      overlay = document.createElement('div');
+      overlay.id = 'albumgrab-overlay';
+      overlay.setAttribute('style', 'all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;display:flex;align-items:center;gap:10px;' +
+        'padding:10px 14px;border-radius:999px;background:rgba(24,25,28,.92);color:#fff;box-shadow:0 6px 24px rgba(0,0,0,.3);' +
+        'font:600 12px/1.2 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;backdrop-filter:blur(6px)');
+      overlay.innerHTML = '<span data-ag="dot" style="width:8px;height:8px;border-radius:50%;background:#4f8cff;display:inline-block"></span>' +
+        '<span data-ag="txt"></span>';
+      document.documentElement.appendChild(overlay);
+    }
+    const dot = overlay.querySelector('[data-ag=dot]');
+    dot.style.background = S.running ? (S.paused ? '#f5a623' : '#4f8cff') : '#34c759';
+    overlay.querySelector('[data-ag=txt]').textContent =
+      `AlbumGrab · ${S.done} saved` + (S.skipped ? ` · ${S.skipped} skipped` : '') + (S.running ? '' : ' · done');
+    if (!S.running) setTimeout(() => overlay && overlay.remove(), 6000);
+  }
+
+  // ---------- page mode (any site) ----------
+  function collectImages(map, minSize) {
+    const add = (url, w, h, caption) => {
+      if (!url || url.startsWith('data:') || url.startsWith('blob:')) return;
+      if (/\.svg(\?|$)/i.test(url)) return;
+      if ((w || h) && Math.max(w, h) < minSize) return;
+      const full = upgrade(url);
+      const key = full.split('#')[0];
+      if (!map.has(key)) map.set(key, { url: full, caption });
+    };
+    document.querySelectorAll('img').forEach((img) => {
+      if (img.closest('#albumgrab-overlay')) return;
+      if (/profile picture|avatar|emoji/i.test(img.alt || '')) return;
+      const r = img.getBoundingClientRect();
+      add(bestSrc(img), Math.max(img.naturalWidth || 0, r.width), Math.max(img.naturalHeight || 0, r.height), img.alt || '');
+    });
+    document.querySelectorAll('a[href]').forEach((a) => {
+      if (/\.(jpe?g|png|gif|webp|avif)(\?|$)/i.test(a.href)) add(a.href, 0, 0, a.textContent.trim().slice(0, 200));
+    });
+    document.querySelectorAll('[style*="background-image"]').forEach((el) => {
+      const m = el.style.backgroundImage.match(/url\(["']?(.*?)["']?\)/);
+      if (!m) return;
+      const r = el.getBoundingClientRect();
+      add(new URL(m[1], location.href).href, r.width, r.height, '');
+    });
+  }
+
+  async function runPage(opts) {
+    const map = new Map();
+    if (opts.scroll) {
+      S.phase = 'Scrolling to load everything…';
+      let stable = 0, last = -1, lastH = -1;
+      while (!S.stop && stable < 4 && map.size < opts.max) {
+        await gate();
+        collectImages(map, opts.minSize);
+        S.found = map.size;
+        S.phase = `Scrolling to load everything… ${map.size} found`;
+        report();
+        const h = document.documentElement.scrollHeight;
+        if (map.size === last && h === lastH) stable++; else { stable = 0; last = map.size; lastH = h; }
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        await sleep(1300);
+      }
+      window.scrollTo(0, 0);
+    }
+    collectImages(map, opts.minSize);
+    const list = [...map.values()].slice(0, opts.max);
+    S.found = list.length;
+    S.phase = `Saving ${list.length} images…`;
+    report(true);
+    for (const it of list) {
+      if (S.stop) break;
+      await emit(it.url, { caption: it.caption });
+      await sleep(opts.delay);
+    }
+  }
+
+  // ---------- "open each photo" mode (any site) ----------
+  // For every thumbnail, find the large version: a direct image link, the photo's own page,
+  // or the pop-up viewer (lightbox) the site opens when you click it.
+  const IMG_EXT = /\.(jpe?g|png|gif|webp|avif|bmp)(\?|#|$)/i;
+
+  function collectThumbs(list, seen, minSize) {
+    document.querySelectorAll('img').forEach((img) => {
+      if (img.closest('#albumgrab-overlay') || seen.has(img)) return;
+      if (/profile picture|avatar|emoji|logo|icon/i.test((img.alt || '') + ' ' + (img.className || ''))) return;
+      const r = img.getBoundingClientRect();
+      const size = Math.max(r.width, r.height, img.naturalWidth || 0);
+      if (size < Math.min(minSize, 60)) return;
+      const src = bestSrc(img);
+      if (!src || src.startsWith('data:') || /\.svg(\?|$)/i.test(src)) return;
+      seen.add(img);
+      list.push({ img, link: img.closest('a[href]'), thumb: src });
+    });
+  }
+
+  function stem(url) {
+    try { return (new URL(url, location.href).pathname.split('/').pop() || '').replace(/\.[a-z0-9]+$/i, '').replace(/[-_](\d{2,4}x\d{2,4}|thumb|small|medium|s\d+)$/i, '').toLowerCase(); } catch (e) { return ''; }
+  }
+
+  async function bigFromPage(href, thumb) {
+    const res = await fetch(href, { credentials: 'include' });
+    if (!res.ok) return null;
+    const type = res.headers.get('content-type') || '';
+    if (type.startsWith('image/')) return href;
+    if (!type.includes('html')) return null;
+    const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+    const abs = (u) => { try { return new URL(u, href).href; } catch (e) { return null; } };
+    const imgs = [...doc.querySelectorAll('img')].map((i) => {
+      const ss = i.getAttribute('srcset') || i.getAttribute('data-srcset');
+      const u = abs((ss && bestFromSrcset(ss)) || i.getAttribute('data-src') || i.getAttribute('data-full') || i.getAttribute('src') || '');
+      const w = +i.getAttribute('width') || 0, h = +i.getAttribute('height') || 0;
+      return { u, area: w * h, hasSet: !!ss };
+    }).filter((x) => x.u && !x.u.startsWith('data:') && !/\.svg(\?|$)/i.test(x.u));
+    // 1) same picture as the thumbnail, in a bigger size
+    const ts = stem(thumb);
+    const same = ts.length > 3 && imgs.find((x) => stem(x.u) === ts && x.u !== thumb);
+    if (same) return same.u;
+    // 2) a link on the page straight to an image file ("view full size", "download")
+    const full = [...doc.querySelectorAll('a[href]')].map((a) => abs(a.getAttribute('href'))).find((u) => u && IMG_EXT.test(u) && stem(u) === ts);
+    if (full) return full;
+    // 3) the page's main picture as declared for sharing
+    const og = doc.querySelector('meta[property="og:image"], meta[name="og:image"], meta[name="twitter:image"], link[rel="image_src"]');
+    const ogu = og && abs(og.getAttribute('content') || og.getAttribute('href'));
+    if (ogu) return ogu;
+    // 4) the biggest picture on the page
+    const big = imgs.sort((a, b) => b.area - a.area || b.hasSet - a.hasSet)[0];
+    return big ? big.u : null;
+  }
+
+  async function bigFromLightbox(img) {
+    const before = new Set(document.querySelectorAll('img'));
+    const r0 = img.getBoundingClientRect();
+    const startUrl = location.href;
+    img.scrollIntoView({ block: 'center' });
+    await sleep(150);
+    img.click();
+    const big = await waitFor(() => {
+      for (const i of document.querySelectorAll('img')) {
+        if (i === img) continue;
+        const r = i.getBoundingClientRect();
+        const isNew = !before.has(i) || (i.currentSrc || i.src) !== i.__agSrc;
+        if (isNew && visible(i) && r.width * r.height > Math.max(r0.width * r0.height * 2, 200 * 200) && i.complete && i.naturalWidth > 0) return i;
+      }
+      return null;
+    }, 4000);
+    const url = big ? bestSrc(big) : null;
+    // close the viewer again
+    const close = [...document.querySelectorAll('[aria-label="Close"], [aria-label="close"], [title="Close"], .close, .lightbox-close, button.mfp-close, .fancybox-close, .pswp__button--close')].find(visible);
+    if (close) close.click();
+    else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+    await sleep(400);
+    if (location.href !== startUrl) { history.back(); await sleep(800); }
+    return url;
+  }
+
+  async function runOpen(opts) {
+    const list = [], seen = new Set();
+    S.phase = 'Finding photos…';
+    report(true);
+    let stable = 0, lastH = -1, last = -1;
+    while (!S.stop && stable < (opts.scroll ? 4 : 1) && list.length < opts.max) {
+      await gate();
+      collectThumbs(list, seen, opts.minSize);
+      S.found = list.length;
+      S.phase = `Finding photos… ${list.length} found`;
+      report();
+      if (!opts.scroll) break;
+      const h = document.documentElement.scrollHeight;
+      if (list.length === last && h === lastH) stable++; else { stable = 0; last = list.length; lastH = h; }
+      window.scrollTo(0, h);
+      await sleep(1300);
+    }
+    window.scrollTo(0, 0);
+    // remember each thumbnail's current picture so a lightbox swap can be noticed
+    document.querySelectorAll('img').forEach((i) => { i.__agSrc = i.currentSrc || i.src; });
+    const items = list.slice(0, opts.max);
+    S.found = items.length;
+    const done = new Set();
+    let n = 0;
+    for (const it of items) {
+      if (S.stop) break;
+      await gate();
+      n++;
+      S.phase = `Opening photo ${n} of ${items.length}…`;
+      report();
+      let url = null;
+      const href = it.link && it.link.href;
+      try {
+        if (href && IMG_EXT.test(href)) url = href;
+        else if (href && /^https?:/.test(href) && !href.startsWith(location.href.split('#')[0] + '#')) url = await bigFromPage(href, it.thumb);
+      } catch (e) { url = null; }
+      if (!url && !href && document.contains(it.img)) {
+        try { url = await bigFromLightbox(it.img); } catch (e) { url = null; }
+      }
+      url = upgrade(url || it.thumb);
+      if (done.has(url)) { S.skipped++; continue; }
+      done.add(url);
+      await emit(url, { caption: it.img.alt || '' });
+      await sleep(opts.delay);
+    }
+  }
+
+  // ---------- Reddit mode ----------
+  function redditImages(d) {
+    if (!d) return [];
+    if (d.crosspost_parent_list && d.crosspost_parent_list.length) return redditImages(d.crosspost_parent_list[0]);
+    const out = [];
+    if (d.is_gallery && d.media_metadata) {
+      const order = d.gallery_data && d.gallery_data.items ? d.gallery_data.items.map((i) => i.media_id) : Object.keys(d.media_metadata);
+      for (const id of order) {
+        const m = d.media_metadata[id];
+        if (!m || m.status !== 'valid') continue;
+        if (m.e === 'AnimatedImage' && m.s && m.s.gif) { out.push(m.s.gif); continue; }
+        const ext = (m.m || 'image/jpg').split('/')[1].replace('jpeg', 'jpg');
+        out.push(`https://i.redd.it/${id}.${ext}`);
+      }
+      return out;
+    }
+    const url = d.url_overridden_by_dest || d.url || '';
+    if (/\.(jpe?g|png|gif|webp)(\?|$)/i.test(url)) out.push(upgrade(url));
+    else if (d.post_hint === 'image' && d.preview && d.preview.images && d.preview.images[0]) out.push(d.preview.images[0].source.url);
+    return out;
+  }
+
+  async function runReddit(opts) {
+    const path = location.pathname.replace(/\/+$/, '');
+    const isPost = /\/comments\//.test(path);
+    const posts = [];
+    let after = null, pages = 0, count = 0;
+    S.phase = 'Reading posts from Reddit…';
+    report(true);
+    try {
+      do {
+        await gate();
+        const sort = new URLSearchParams(location.search);
+        sort.set('raw_json', '1');
+        if (!isPost) { sort.set('limit', '100'); if (after) sort.set('after', after); }
+        const res = await fetch(`${location.origin}${path}/.json?${sort}`, { credentials: 'include' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const json = await res.json();
+        const listing = Array.isArray(json) ? json[0] : json;
+        for (const c of (listing.data && listing.data.children) || []) {
+          if (c.kind !== 't3') continue;
+          posts.push(c.data);
+          count += redditImages(c.data).length;
+        }
+        after = isPost ? null : listing.data.after;
+        pages++;
+        S.found = count;
+        S.phase = `Reading posts… ${posts.length} posts so far`;
+        report();
+        if (count >= opts.max) break;
+        if (after) await sleep(1000);
+      } while (after && !S.stop && pages < 100);
+    } catch (e) {
+      if (!posts.length) {
+        S.phase = 'Reddit data unavailable - using page mode instead…';
+        report(true);
+        await sleep(1000);
+        return runPage(opts);
+      }
+    }
+    let total = 0;
+    S.phase = 'Saving…';
+    for (const p of posts) {
+      const imgs = redditImages(p);
+      for (let i = 0; i < imgs.length; i++) {
+        if (S.stop || total >= opts.max) return;
+        await emit(imgs[i], { id: p.id + (imgs.length > 1 ? '-' + (i + 1) : ''), caption: p.title, subreddit: p.subreddit, author: p.author, date: new Date(p.created_utc * 1000).toISOString().slice(0, 10) });
+        total++;
+        await sleep(opts.delay);
+      }
+    }
+  }
+
+  // ---------- Facebook ----------
+  function fbPhotoId(href = location.href) {
+    try {
+      const u = new URL(href, location.href);
+      const fbid = u.searchParams.get('fbid');
+      if (fbid) return fbid;
+      let m = u.pathname.match(/\/photos\/(?:[^/]+\/)*(\d{6,})\/?$/);
+      if (m) return m[1];
+      m = u.pathname.match(/\/photo\/(\d{6,})/);
+      if (m) return m[1];
+    } catch (e) {}
+    return null;
+  }
+
+  function largestImg(list, re, minW = 150) {
+    let best = null, area = 0;
+    for (const img of list) {
+      const r = img.getBoundingClientRect();
+      const src = img.currentSrc || img.src || '';
+      if (r.width < minW || !re.test(src)) continue;
+      if (r.width * r.height > area) { area = r.width * r.height; best = img; }
+    }
+    return best;
+  }
+
+  function fbViewerImage() {
+    const tagged = document.querySelectorAll('img[data-visualcompletion="media-vc-image"]');
+    return largestImg(tagged.length ? tagged : document.querySelectorAll('[role="dialog"] img, [role="main"] img'), /fbcdn|scontent/);
+  }
+
+  function fbCaption() {
+    const d = document.querySelector('[role="dialog"]') || document;
+    const el = d.querySelector('[data-ad-preview="message"], [data-ad-comet-preview="message"]');
+    if (el) return el.innerText.trim().slice(0, 500);
+    const img = fbViewerImage();
+    return img && img.alt && !/^(may be an image|no photo description)/i.test(img.alt) ? img.alt.slice(0, 500) : '';
+  }
+
+  function fbNextButton() {
+    const labels = ['Next photo', 'Next', 'Nächstes Foto', 'Photo suivante', 'Foto siguiente', 'Próxima foto', 'Foto successiva'];
+    const cands = [];
+    for (const l of labels) document.querySelectorAll(`[aria-label="${l}"]`).forEach((e) => cands.push(e));
+    const vis = cands.filter(visible);
+    // prefer the one inside the photo viewer dialog, then the one on the right side of the screen
+    return vis.find((e) => e.closest('[role="dialog"]')) ||
+      vis.sort((a, b) => b.getBoundingClientRect().x - a.getBoundingClientRect().x)[0] || null;
+  }
+
+  async function openFirst(selector, idFn) {
+    if (idFn()) return true;
+    const links = [...document.querySelectorAll(selector)].filter((a) => a.querySelector('img') && visible(a.querySelector('img')));
+    if (!links.length) return false;
+    S.phase = 'Opening the first photo…';
+    report(true);
+    links[0].click();
+    return !!(await waitFor(idFn, 12000));
+  }
+
+  // ----- Facebook: make a complete list first, then save every photo on it -----
+  function fbGridLinks() {
+    const out = [];
+    document.querySelectorAll('a[href]').forEach((a) => {
+      if (a.closest('[role="dialog"]')) return;
+      const id = fbPhotoId(a.href);
+      if (!id) return;
+      const img = a.querySelector('img');
+      if (!img) return;
+      const r = img.getBoundingClientRect();
+      if (Math.max(r.width, r.height) < 80) return; // skip avatars / tiny icons
+      out.push({ id, a });
+    });
+    return out;
+  }
+
+  async function fbScanAll(opts) {
+    const order = [];
+    const ids = new Set();
+    let stable = 0, last = -1, lastH = -1;
+    while (!S.stop && stable < 5 && order.length < opts.max) {
+      await gate();
+      for (const { id } of fbGridLinks()) if (!ids.has(id)) { ids.add(id); order.push(id); }
+      S.found = S.total = order.length;
+      S.phase = `Finding every photo… ${order.length} found`;
+      report();
+      const h = document.documentElement.scrollHeight;
+      if (order.length === last && h === lastH) stable++; else { stable = 0; last = order.length; lastH = h; }
+      // scroll both the window and the last photo into view - Facebook loads more when the end is visible
+      const links = fbGridLinks();
+      if (links.length) links[links.length - 1].a.scrollIntoView({ block: 'end' });
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      await sleep(stable ? 2000 : 1300);
+    }
+    return order.slice(0, opts.max);
+  }
+
+  function fbIsOpen() { return !!fbPhotoId(); }
+
+  // Close the photo viewer and get back to the grid without reloading the page.
+  async function fbClose() {
+    if (!fbIsOpen()) return true;
+    // 1) the viewer's own Close button (inside the "Photo Viewer" dialog)
+    const img = fbViewerImage();
+    const dlg = (img && img.closest('[role="dialog"]')) ||
+      [...document.querySelectorAll('[role="dialog"]')].find((d) => d.querySelector('img[data-visualcompletion="media-vc-image"]'));
+    const btn = dlg && [...dlg.querySelectorAll('[aria-label="Close"]')].find(visible);
+    if (btn) {
+      btn.click();
+      if (await waitFor(() => !fbIsOpen(), 4000)) return true;
+    }
+    // 2) step back one photo at a time (every "Next" added a history step) until the grid is back
+    for (let i = 0; i < 2000 && fbIsOpen() && !S.stop; i++) {
+      const before = location.href;
+      history.back();
+      await waitFor(() => location.href !== before, 1500, 50);
+    }
+    return !fbIsOpen();
+  }
+
+  // wait for the big viewer picture (Facebook shows a blurry placeholder first)
+  async function fbSettledImage(prevSrc) {
+    let img = await waitFor(() => {
+      const i = fbViewerImage();
+      return i && i.complete && i.naturalWidth > 0 && (i.currentSrc || i.src) !== prevSrc ? i : null;
+    }, 8000);
+    if (!img) return null;
+    let lastSrc = img.currentSrc || img.src;
+    for (let t = 0; t < 8; t++) {
+      await sleep(t === 0 && img.naturalWidth < 600 ? 700 : 350);
+      const cur = fbViewerImage();
+      if (!cur) break;
+      const s = cur.currentSrc || cur.src;
+      if (s === lastSrc && cur.complete && (cur.naturalWidth >= 600 || t >= 4)) { img = cur; break; }
+      lastSrc = s; img = cur;
+    }
+    return img;
+  }
+
+  async function fbSaveCurrent(saved, prevSrc) {
+    const id = fbPhotoId();
+    const img = await fbSettledImage(prevSrc);
+    const src = img ? img.currentSrc || img.src : null;
+    if (src) { await emit(src, { id, caption: fbCaption() }); saved.add(id); }
+    else { S.videos++; saved.add(id); report(); }
+    return src;
+  }
+
+  async function fbNextFrom(id) {
+    for (let attempt = 0; attempt < 3 && !S.stop; attempt++) {
+      const btn = fbNextButton();
+      if (btn && attempt < 2) btn.click(); else pressRight();
+      const moved = await waitFor(() => { const n = fbPhotoId(); return n && n !== id ? n : null; }, attempt === 0 ? 6000 : 4000);
+      if (moved) return moved;
+    }
+    return null;
+  }
+
+  async function runFacebook(opts) {
+    // photo IDs already saved (also those saved before Facebook reloaded the page, when resuming)
+    const saved = new Set((opts.resume && opts.resume.saved) || []);
+    const resuming = !!opts.resume;
+    let list = [];
+
+    // 1) Make the full list by scrolling the page (album, Photos tab, profile, group…)
+    if (!fbIsOpen()) list = await fbScanAll(opts);
+    const gridUrl = fbIsOpen() ? null : location.href;
+
+    // 2) Fast pass: open a photo and step through the viewer with "Next"
+    //    (skipped when resuming from a grid - then the check-the-list pass below does the rest)
+    const doWalk = !(resuming && list.length);
+    if (doWalk && !fbIsOpen()) {
+      const first = list.length && fbGridLinks().find((l) => l.id === list[0]);
+      if (!first) { S.phase = 'No photos found here. Open an album or a Photos tab, then press Start.'; return; }
+      S.phase = 'Opening the first photo…'; report(true);
+      first.a.scrollIntoView({ block: 'center' });
+      await sleep(300);
+      first.a.click();
+      if (!(await waitFor(fbIsOpen, 12000))) { S.phase = 'Facebook did not open the photo. Try clicking the first photo yourself, then press Start.'; return; }
+    }
+    const listSet = new Set(list);
+    const seenRun = new Set();
+    let src = null, offList = 0;
+    while (doWalk && !S.stop && saved.size < opts.max) {
+      await gate();
+      const id = fbPhotoId();
+      if (!id || seenRun.has(id)) break; // looped back to the start
+      seenRun.add(id);
+      // The viewer can wander into the rest of a huge album; once it's clearly off the page's photos, stop stepping
+      if (list.length) { offList = listSet.has(id) ? 0 : offList + 1; if (offList > 25) break; }
+      if (!saved.has(id)) {
+        S.phase = list.length ? `Saving photo ${saved.size + 1} of ${Math.max(list.length, saved.size + 1)}…` : `Saving photo ${saved.size + 1}…`;
+        if (!list.length) S.found = saved.size + 1;
+        report();
+        src = await fbSaveCurrent(saved, src);
+      } else {
+        S.phase = 'Skipping photos already saved…';
+        report();
+      }
+      // stop stepping once everything on the list is saved
+      if (list.length && list.every((x) => saved.has(x))) break;
+      const next = await fbNextFrom(id);
+      if (!next) break;
+      await sleep(opts.delay);
+    }
+
+    // 3) Check the list: open each photo that was missed, one by one
+    const missing = list.filter((x) => !saved.has(x));
+    if (missing.length && !S.stop) {
+      await fbClose();
+      await sleep(600);
+      let i = 0;
+      for (const id of missing) {
+        if (S.stop || saved.size >= opts.max) break;
+        await gate();
+        i++;
+        S.phase = `Picking up missed photos… ${i} of ${missing.length}`;
+        report();
+        let ok = false;
+        for (let attempt = 0; attempt < 2 && !ok && !S.stop; attempt++) {
+          const link = fbGridLinks().find((l) => l.id === id) ||
+            [...document.querySelectorAll(`a[href*="${id}"]`)].map((a) => ({ id, a })).find((l) => l.a.querySelector('img'));
+          if (!link) break;
+          link.a.scrollIntoView({ block: 'center' });
+          await sleep(400);
+          link.a.click();
+          if (await waitFor(() => fbPhotoId() === id, 8000)) {
+            await fbSaveCurrent(saved, null);
+            ok = true;
+          }
+          await fbClose();
+          await sleep(opts.delay);
+        }
+        if (!ok) { S.failed++; report(); }
+      }
+    } else if (fbIsOpen() && gridUrl) {
+      await fbClose();
+    }
+    if (!S.stop) S.phase = list.length
+      ? `Finished - ${list.filter((x) => saved.has(x)).length} of ${list.length} photos on the page saved` + (saved.size > list.length ? ` (+${saved.size - list.length} more from the album)` : '')
+      : 'Finished';
+    if (saved.size <= 1 && !list.length && !S.stop) S.phase = 'Only one photo here - there was no "next photo" to go to.';
+  }
+
+  // ---------- Instagram ----------
+  function igCode() {
+    const m = location.pathname.match(/\/(?:p|reel|tv)\/([^/?#]+)/);
+    return m ? m[1] : null;
+  }
+
+  function igPostRoot() {
+    return document.querySelector('[role="dialog"] article') || document.querySelector('main article') ||
+      document.querySelector('[role="dialog"]') || document.querySelector('main');
+  }
+
+  function igCollect(root, map) {
+    root.querySelectorAll('img').forEach((img) => {
+      if (/profile picture/i.test(img.alt || '')) return;
+      const r = img.getBoundingClientRect();
+      const src = bestSrc(img);
+      if (r.width < 200 || !/cdninstagram|fbcdn/.test(src)) return;
+      const key = src.split('?')[0];
+      if (!map.has(key)) map.set(key, { url: src, alt: img.alt || '' });
+    });
+  }
+
+  function igCarouselNext(root) {
+    const btn = [...root.querySelectorAll('button[aria-label="Next"], button[aria-label="Next slide"]')].find(visible);
+    if (btn) { btn.click(); return true; }
+    return false;
+  }
+
+  function igPostNext(root) {
+    const cands = [...document.querySelectorAll('[role="dialog"] [aria-label="Next"], [aria-label="Next post"]')]
+      .map((el) => el.closest('button, a, [role="button"]') || el)
+      .filter((el) => !root.contains(el) && visible(el));
+    if (cands.length) cands.sort((a, b) => b.getBoundingClientRect().x - a.getBoundingClientRect().x)[0].click();
+    else pressRight();
+  }
+
+  async function runInstagram(opts) {
+    const ok = await openFirst('a[href*="/p/"], a[href*="/reel/"]', igCode);
+    if (!ok) { S.phase = 'No posts found. Open a profile or a post, then press Start.'; return; }
+    const seen = new Set();
+    let saved = 0;
+    while (!S.stop && saved < opts.max) {
+      await gate();
+      const code = igCode();
+      if (!code || seen.has(code)) break;
+      seen.add(code);
+      S.found = seen.size;
+      S.phase = `Post ${seen.size}…`;
+      report();
+      await sleep(900);
+      const root = igPostRoot();
+      const imgs = new Map();
+      if (root) {
+        igCollect(root, imgs);
+        for (let i = 0; i < 20 && !S.stop && igCarouselNext(root); i++) { await sleep(700); igCollect(root, imgs); }
+      }
+      if (!imgs.size) { S.videos++; report(); }
+      let i = 0;
+      for (const it of imgs.values()) {
+        i++;
+        await emit(it.url, { id: imgs.size > 1 ? `${code}-${i}` : code, caption: it.alt });
+        saved++;
+      }
+      let moved = null;
+      for (let attempt = 0; attempt < 2 && !moved && !S.stop; attempt++) {
+        if (attempt === 0) igPostNext(root || document.body); else pressRight();
+        moved = await waitFor(() => { const c = igCode(); return c && c !== code ? c : null; }, 8000);
+      }
+      if (!moved) break;
+      await sleep(opts.delay);
+    }
+  }
+
+  // ---------- controller ----------
+  async function run(newJob) {
+    job = newJob;
+    job.album = job.opts.album || cleanTitle();
+    Object.assign(S, { running: true, stop: false, paused: false, finished: false, found: 0, total: 0, done: 0, skipped: 0, failed: 0, videos: 0, phase: 'Starting…' });
+    report(true);
+    const o = job.opts;
+    try {
+      if (o.mode === 'reddit') await runReddit(o);
+      else if (o.mode === 'viewer' && SITE === 'facebook') await runFacebook(o);
+      else if (o.mode === 'viewer' && SITE === 'instagram') await runInstagram(o);
+      else if (o.mode === 'open') await runOpen(o);
+      else await runPage(o);
+      if (!/^(No |Only one|The AlbumGrab panel|Facebook did not|Finished - )/.test(S.phase)) S.phase = S.stop ? 'Stopped' : 'Finished';
+    } catch (e) {
+      S.phase = 'Error: ' + e.message;
+    }
+    S.running = false;
+    S.finished = true;
+    report(true);
+  }
+
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (!msg) return;
+    if (msg.type === 'ag-info') {
+      const inViewer = SITE === 'facebook' ? !!fbPhotoId() : SITE === 'instagram' ? !!igCode() : false;
+      sendResponse({ site: SITE, title: cleanTitle(), url: location.href, inViewer, state: { ...S }, jobId: job && job.id });
+    } else if (msg.type === 'ag-start') {
+      if (!S.running) run({ id: msg.jobId, opts: msg.opts });
+      sendResponse({ ok: true });
+    } else if (msg.type === 'ag-stop') {
+      S.stop = true; S.paused = false; S.phase = 'Stopping…'; report(true);
+      sendResponse({ ok: true });
+    } else if (msg.type === 'ag-pause') {
+      S.paused = !!msg.paused; if (!S.paused) S.phase = 'Resuming…'; report(true);
+      sendResponse({ ok: true });
+    }
+  });
+})();

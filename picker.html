@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AlbumGrab – choose a folder</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 15px/1.5 "Segoe UI", -apple-system, Roboto, Arial, sans-serif; background: #f4f6fb; color: #15171c; }
+  .card { background: #fff; padding: 36px 40px; border-radius: 18px; box-shadow: 0 10px 40px rgba(20,30,60,.12); text-align: center; max-width: 380px; }
+  img { width: 56px; height: 56px; }
+  h1 { font-size: 20px; margin: 12px 0 6px; }
+  p { color: #5b6170; margin: 0 0 20px; }
+  button { border: 0; border-radius: 10px; padding: 12px 22px; font: 600 15px inherit; background: #3b6cf6; color: #fff; cursor: pointer; }
+  #msg { margin-top: 14px; color: #5b6170; min-height: 22px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <img src="icons/icon128.png" alt="">
+    <h1>Choose where to save photos</h1>
+    <p>Pick any folder on your computer. AlbumGrab will save straight into it - no save dialogs.</p>
+    <button id="pick">Choose folder…</button>
+    <div id="msg"></div>
+  </div>
+  <script src="idb.js"></script>
+  <script src="picker.js"></script>
+</body>
+</html>

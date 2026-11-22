@@ -1,0 +1,57 @@
+# AlbumGrab 2.2 – Photo & Album Downloader (Chrome + Edge)
+
+Save photos and whole albums from Facebook, Instagram, Reddit and almost any website straight into a folder you choose, with no save dialogs.
+It uses your normal browser login, so it can save anything your account can already see.
+
+## Install / update
+
+**With the Bytehawk Studio Launcher (easiest):** open **Browser Extensions**, click **Download** on AlbumGrab, then **Add to browser** and follow the steps. The launcher keeps AlbumGrab up to date in the same folder, so your browser picks up each new version.
+
+**By hand:**
+
+1. Download `AlbumGrab-<version>.zip` from [Releases](https://github.com/adamglassner/AlbumGrab/releases) and unzip it into a folder you'll keep, for example `Documents\AlbumGrab`. If you're updating, replace the old files.
+2. Open `chrome://extensions` (Chrome) or `edge://extensions` (Edge).
+3. Turn on **Developer mode**.
+4. If you installed version 1, click **Remove** on it first. Then click **Load unpacked** and pick that folder.
+5. Pin the icon (puzzle-piece menu → pin).
+
+## Use it
+
+1. Go to the photos you want (see the table below).
+2. Click the AlbumGrab icon. A panel opens on the side of the browser and stays open while you browse.
+3. Under **Save to**, choose **A folder I choose** and pick a folder, e.g. `Pictures\Family`.
+   The first time, the browser asks you to allow saving there; pick **Allow on every visit** so it won't ask again.
+4. Press **Start download**. You'll see a live count and thumbnails as photos are saved. Use **Pause** or **Stop** at any time.
+
+| Site | Mode | Open this first |
+|---|---|---|
+| Facebook | ✨ Open each photo – full size | An album or someone's **Photos** tab, and **start from the page itself**, not an open photo. AlbumGrab scrolls to the bottom to list every photo, opens each one at full size, then checks the list and opens any it missed until every photo on the page is saved. |
+| Instagram | ✨ Open each photo – full size | A profile or a post. It saves every post and every slide. Videos are skipped. |
+| Reddit | 🧡 Whole subreddit / user / post | `r/…`, `u/…` or a post. Gets the original files, galleries included. |
+| Any site | ✨ Open each photo – full size | Any gallery page. It follows each thumbnail to the full-size photo: a direct link, the photo's own page, or the pop-up viewer. Use ⚡ Quick mode if you only want the pictures as shown on the page. |
+
+**Keep the panel open while it runs.** Closing it stops the download. You can use other tabs, but leave the Facebook/Instagram tab itself alone while it's stepping through photos.
+
+**If the page reloads by itself** (Facebook sometimes does this), AlbumGrab goes back to the page you started on and carries on. Photos it already saved are skipped.
+
+## Options (under "More options")
+- **File names:** `0001_photoID`, `Album 0001`, `date_0001`, `photoID` or `0001`.
+- **Speed:** Careful, Normal or Fast. Use Careful for very large albums.
+- **Skip photos already in the folder:** re-run an album later to grab only new photos. This needs a file name that includes the photo ID.
+- **Each album in its own subfolder**, with the folder name editable.
+- **Stop after N photos**, and a **minimum image size** for page mode.
+- **File types:** JPG, PNG, WebP, GIF, other.
+- **Info file:** a CSV with each photo's caption and links.
+- **Progress bubble** shown on the page.
+- **Save to Downloads instead:** this uses the browser's downloader. If the browser asks where to save each file, turn off "Ask where to save each file" in its settings, or use the folder option.
+
+## Notes
+- Facebook and Instagram change their pages often. If a mode stops early, open the photo where it stopped and press Start again. With "Skip photos already in the folder" on, nothing gets saved twice.
+- If the folder dialog doesn't open inside the side panel, AlbumGrab opens a small tab for picking the folder instead.
+- Please respect the people in the photos. Use this for personal or family archiving, and ask before reposting someone else's pictures.
+
+## Releasing
+
+Bump `version` in `manifest.json` and push to `main`. The Release workflow packages `AlbumGrab-<version>.zip` and publishes GitHub Release `v<version>`, which the Bytehawk Studio Launcher picks up.
+
+© Bytehawk Studio

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AlbumGrab</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header class="top">
+    <img class="logo" src="icons/icon48.png" alt="">
+    <div class="brand"><div class="name">AlbumGrab</div><div class="tag">Photo &amp; album downloader</div></div>
+    <span class="chip" id="siteChip">…</span>
+  </header>
+
+  <main>
+    <!-- current page -->
+    <section class="card page" id="pageCard">
+      <div class="page-row">
+        <div class="site-icon" id="siteIcon">🌐</div>
+        <div class="page-text">
+          <div class="page-title" id="pageTitle">Looking at this tab…</div>
+          <div class="page-hint" id="pageHint"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- setup (hidden while running) -->
+    <div id="setup">
+      <section class="card">
+        <h2>What to download</h2>
+        <div id="modes" class="modes"></div>
+      </section>
+
+      <section class="card">
+        <h2>Save to</h2>
+        <div class="seg" id="saveSeg">
+          <button data-v="folder">📁 A folder I choose</button>
+          <button data-v="downloads">⬇️ Downloads</button>
+        </div>
+        <div id="folderBox" class="folder-box">
+          <div class="folder-ico">📁</div>
+          <div class="folder-text">
+            <div class="folder-name" id="folderName">No folder chosen yet</div>
+            <div class="folder-sub" id="folderSub">Saves straight into it - no save pop-ups</div>
+          </div>
+          <button class="btn ghost small" id="chooseFolder">Choose…</button>
+        </div>
+        <div id="downloadsBox" class="note hidden">
+          Saves to <b>Downloads\AlbumGrab</b>. If your browser asks where to save each file, turn off
+          <i>“Ask where to save each file”</i> in its Downloads settings - or use “A folder I choose”, which never asks.
+        </div>
+
+        <label class="toggle"><input type="checkbox" id="perAlbum"><span></span>Put each album in its own subfolder</label>
+        <div id="albumRow" class="field">
+          <label for="album">Subfolder name</label>
+          <input type="text" id="album" placeholder="Album name">
+        </div>
+      </section>
+
+      <details class="card more" id="moreCard">
+        <summary><h2>More options</h2><span class="caret">▾</span></summary>
+
+        <div class="field">
+          <label for="naming">File names</label>
+          <select id="naming">
+            <option value="num_id">0001_photoID.jpg (recommended)</option>
+            <option value="album_num">Album name 0001.jpg</option>
+            <option value="date_num">2026-11-16_0001.jpg</option>
+            <option value="id">photoID.jpg</option>
+            <option value="num">0001.jpg</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Speed</label>
+          <div class="seg small" id="speedSeg">
+            <button data-v="1500">🐢 Careful</button>
+            <button data-v="700">Normal</button>
+            <button data-v="250">⚡ Fast</button>
+          </div>
+          <div class="help">Careful is best for big albums - sites are less likely to slow you down.</div>
+        </div>
+
+        <div class="grid2">
+          <div class="field"><label for="max">Stop after</label><input type="number" id="max" min="1"><div class="help">photos</div></div>
+          <div class="field"><label for="minSize">Ignore images under</label><input type="number" id="minSize" min="0"><div class="help">pixels (page mode)</div></div>
+        </div>
+
+        <label class="toggle"><input type="checkbox" id="skipExisting"><span></span>Skip photos already in the folder</label>
+        <div class="help indent">Lets you re-run an album to grab only new photos. Needs a file name with the photo ID.</div>
+        <label class="toggle"><input type="checkbox" id="scroll"><span></span>Auto-scroll to load the whole page (page mode)</label>
+        <label class="toggle"><input type="checkbox" id="csv"><span></span>Save an info file (captions &amp; links) as CSV</label>
+        <label class="toggle"><input type="checkbox" id="overlay"><span></span>Show a progress bubble on the page</label>
+
+        <div class="field">
+          <label>File types</label>
+          <div class="checks" id="types">
+            <label><input type="checkbox" value="jpg"> JPG</label>
+            <label><input type="checkbox" value="png"> PNG</label>
+            <label><input type="checkbox" value="webp"> WebP</label>
+            <label><input type="checkbox" value="gif"> GIF</label>
+            <label><input type="checkbox" value="other"> Other</label>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- progress (shown while running / after) -->
+    <section class="card progress hidden" id="progress">
+      <div class="prog-head">
+        <div class="ring" id="ring"><svg viewBox="0 0 36 36"><circle class="bg" cx="18" cy="18" r="15.5"/><circle class="fg" id="ringFg" cx="18" cy="18" r="15.5"/></svg><div class="ring-num" id="ringNum">0</div></div>
+        <div class="prog-text">
+          <div class="phase" id="phase">Starting…</div>
+          <div class="where" id="where"></div>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="stat ok"><b id="stSaved">0</b><span>saved</span></div>
+        <div class="stat"><b id="stSkipped">0</b><span>skipped</span></div>
+        <div class="stat warn"><b id="stFailed">0</b><span>failed</span></div>
+        <div class="stat"><b id="stVideos">0</b><span>videos</span></div>
+      </div>
+      <div class="thumbs" id="thumbs"></div>
+      <div class="log hidden" id="log"></div>
+    </section>
+  </main>
+
+  <footer class="bottom">
+    <button class="btn primary" id="startBtn">Start download</button>
+    <div class="run-btns hidden" id="runBtns">
+      <button class="btn ghost" id="pauseBtn">Pause</button>
+      <button class="btn danger" id="stopBtn">Stop</button>
+    </div>
+    <button class="btn ghost hidden" id="againBtn">New download</button>
+  </footer>
+
+  <script src="idb.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>
