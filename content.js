@@ -1,5 +1,5 @@
-// AlbumGrab engine - injected into the page by the side panel.
-// It FINDS photos and hands each one to the AlbumGrab panel, which saves it.
+// KeepHawk engine - injected into the page by the side panel.
+// It FINDS photos and hands each one to the KeepHawk panel, which saves it.
 // Modes:
 //   viewer : steps through the photo viewer one photo at a time (Facebook, Instagram) - full quality
 //   reddit : reads Reddit's own JSON data (subreddit / user / post) - original files, galleries included
@@ -123,7 +123,7 @@
       else S.failed++;
     } catch (e) {
       S.stop = true;
-      S.phase = 'The AlbumGrab panel was closed - stopped.';
+      S.phase = 'The KeepHawk panel was closed - stopped.';
     }
     report();
   }
@@ -145,7 +145,7 @@
     const dot = overlay.querySelector('[data-ag=dot]');
     dot.style.background = S.running ? (S.paused ? '#f5a623' : '#4f8cff') : '#34c759';
     overlay.querySelector('[data-ag=txt]').textContent =
-      `AlbumGrab · ${S.done} saved` + (S.skipped ? ` · ${S.skipped} skipped` : '') + (S.running ? '' : ' · done');
+      `KeepHawk · ${S.done} saved` + (S.skipped ? ` · ${S.skipped} skipped` : '') + (S.running ? '' : ' · done');
     if (!S.running) setTimeout(() => overlay && overlay.remove(), 6000);
   }
 
@@ -733,7 +733,7 @@
       else if (o.mode === 'viewer' && SITE === 'instagram') await runInstagram(o);
       else if (o.mode === 'open') await runOpen(o);
       else await runPage(o);
-      if (!/^(No |Only one|The AlbumGrab panel|Facebook did not|Finished - )/.test(S.phase)) S.phase = S.stop ? 'Stopped' : 'Finished';
+      if (!/^(No |Only one|The KeepHawk panel|Facebook did not|Finished - )/.test(S.phase)) S.phase = S.stop ? 'Stopped' : 'Finished';
     } catch (e) {
       S.phase = 'Error: ' + e.message;
     }

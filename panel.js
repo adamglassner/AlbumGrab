@@ -1,4 +1,4 @@
-// AlbumGrab panel: the main interface. It starts the engine (content.js) in the current tab,
+// KeepHawk panel: the main interface. It starts the engine (content.js) in the current tab,
 // receives each photo the engine finds, and saves it into the chosen folder.
 const $ = (id) => document.getElementById(id);
 
@@ -111,7 +111,7 @@ async function refreshTab() {
     $('siteChip').textContent = '-';
     $('siteIcon').textContent = '🚫';
     $('pageTitle').textContent = 'Open a website with photos';
-    $('pageHint').textContent = "AlbumGrab can't run on browser or store pages.";
+    $('pageHint').textContent = "KeepHawk can't run on browser or store pages.";
     $('startBtn').disabled = true;
     $('modes').innerHTML = '';
     return;
@@ -223,7 +223,7 @@ async function prepareTarget() {
   job.existingIds = new Set();
   job.nextNum = 1;
   if (settings.saveMode !== 'folder') {
-    job.subPath = 'AlbumGrab' + (settings.perAlbum ? '/' + clean(job.album, 'Photos') : '');
+    job.subPath = 'KeepHawk' + (settings.perAlbum ? '/' + clean(job.album, 'Photos') : '');
     return;
   }
   let dir = rootDir;
@@ -299,14 +299,14 @@ async function writeCsv() {
   try {
     if (settings.saveMode === 'folder') {
       let prev = '';
-      try { prev = await (await (await job.dir.getFileHandle('albumgrab-info.csv')).getFile()).text(); } catch (e) {}
-      const fh = await job.dir.getFileHandle('albumgrab-info.csv', { create: true });
+      try { prev = await (await (await job.dir.getFileHandle('keephawk-info.csv')).getFile()).text(); } catch (e) {}
+      const fh = await job.dir.getFileHandle('keephawk-info.csv', { create: true });
       const w = await fh.createWritable();
       await w.write((prev || '﻿' + header) + body);
       await w.close();
     } else {
       const url = 'data:text/csv;charset=utf-8,' + encodeURIComponent('﻿' + header + body);
-      await chrome.downloads.download({ url, filename: `${job.subPath}/albumgrab-info.csv`, conflictAction: 'uniquify', saveAs: false });
+      await chrome.downloads.download({ url, filename: `${job.subPath}/keephawk-info.csv`, conflictAction: 'uniquify', saveAs: false });
     }
   } catch (e) { logError('Could not write the info file: ' + e.message); }
 }
@@ -361,7 +361,7 @@ async function start() {
     if (!rootDir) { await chooseFolder(); if (!rootDir) return; }
     let perm = await rootDir.queryPermission({ mode: 'readwrite' });
     if (perm !== 'granted') perm = await rootDir.requestPermission({ mode: 'readwrite' });
-    if (perm !== 'granted') { alert('AlbumGrab needs permission to save into that folder.'); return; }
+    if (perm !== 'granted') { alert('KeepHawk needs permission to save into that folder.'); return; }
   }
   job = {
     id: 'job' + Date.now(), tabId: tab.id, mode, running: true, rows: [],

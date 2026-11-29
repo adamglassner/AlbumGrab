@@ -1,4 +1,4 @@
-// AlbumGrab background: opens the side panel when the toolbar icon is clicked.
+// KeepHawk background: opens the side panel when the toolbar icon is clicked.
 // Browsers without side panel support get the same panel in a small window instead.
 const hasSidePanel = !!(chrome.sidePanel && chrome.sidePanel.setPanelBehavior);
 

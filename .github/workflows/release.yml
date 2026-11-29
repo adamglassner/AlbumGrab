@@ -1,8 +1,8 @@
 name: Release
 
 # When the version in manifest.json changes on main, package the extension as
-# AlbumGrab-<version>.zip and publish GitHub Release v<version>.
-# The Bytehawk Studio Launcher downloads and updates AlbumGrab from these releases.
+# KeepHawk-<version>.zip and publish GitHub Release v<version>.
+# The Bytehawk Studio Launcher downloads and updates KeepHawk from these releases.
 on:
   push:
     branches: [main]
@@ -35,12 +35,12 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist
-          zip -r "dist/AlbumGrab-${{ steps.v.outputs.version }}.zip" . -x '.git/*' '.github/*' 'dist/*' '*.DS_Store'
-          unzip -l "dist/AlbumGrab-${{ steps.v.outputs.version }}.zip"
+          zip -r "dist/KeepHawk-${{ steps.v.outputs.version }}.zip" . -x '.git/*' '.github/*' 'dist/*' '*.DS_Store'
+          unzip -l "dist/KeepHawk-${{ steps.v.outputs.version }}.zip"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AlbumGrab-${{ steps.v.outputs.version }}
+          name: KeepHawk-${{ steps.v.outputs.version }}
           path: dist/*.zip
 
       - name: Publish GitHub Release
@@ -50,13 +50,13 @@ jobs:
           tag_name: v${{ steps.v.outputs.version }}
           target_commitish: ${{ github.sha }}
           make_latest: true
-          name: AlbumGrab ${{ steps.v.outputs.version }}
+          name: KeepHawk ${{ steps.v.outputs.version }}
           body: |
-            AlbumGrab ${{ steps.v.outputs.version }} for Google Chrome and Microsoft Edge.
+            KeepHawk ${{ steps.v.outputs.version }} for Google Chrome and Microsoft Edge.
 
             **Easiest:** install it from the **Browser Extensions** page of the Bytehawk Studio Launcher. It downloads, updates and tells you how to add it to your browser.
 
-            **By hand:** unzip **AlbumGrab-${{ steps.v.outputs.version }}.zip** into a folder you'll keep, open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, click **Load unpacked** and pick that folder.
+            **By hand:** unzip **KeepHawk-${{ steps.v.outputs.version }}.zip** into a folder you'll keep, open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, click **Load unpacked** and pick that folder.
 
             © Bytehawk Studio
-          files: dist/AlbumGrab-${{ steps.v.outputs.version }}.zip
+          files: dist/KeepHawk-${{ steps.v.outputs.version }}.zip
