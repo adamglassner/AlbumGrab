@@ -31,7 +31,7 @@
         <h2>What to download</h2>
         <div id="modes" class="modes"></div>
         <label class="toggle"><input type="checkbox" id="videos"><span></span>Include videos</label>
-        <div class="help indent" id="videosHelp">Saves videos that the site keeps as one file (MP4, WebM, MOV). Streamed videos - YouTube, X, Twitch - can't be saved.</div>
+        <div class="help indent" id="videosHelp">Facebook, Instagram, Reddit and X videos, Twitch clips, and video files on any site. YouTube, live streams and Twitch past broadcasts can't be saved.</div>
       </section>
 
       <section class="card">
@@ -125,6 +125,15 @@
         <div class="stat"><b id="stVideos">0</b><span>not saved</span></div>
       </div>
       <div class="thumbs" id="thumbs"></div>
+      <div class="issues hidden" id="issues">
+        <div class="issues-head" id="issuesHead">
+          <span class="caret">▾</span>
+          <span class="issues-title">Skipped &amp; not saved <b class="issues-count" id="issuesCount">0</b></span>
+          <button class="btn ghost small" id="saveAllSkipped">Save all</button>
+        </div>
+        <div class="issues-help">Each one says why. Use <b>Save</b> to save it anyway.</div>
+        <div class="issues-list" id="issuesList"></div>
+      </div>
       <div class="log hidden" id="log"></div>
     </section>
   </main>

@@ -18,6 +18,8 @@
   const SITE = /(^|\.)facebook\.com$/.test(host) ? 'facebook'
     : /(^|\.)instagram\.com$/.test(host) ? 'instagram'
     : /(^|\.)reddit\.com$/.test(host) ? 'reddit'
+    : /(^|\.)(x|twitter)\.com$/.test(host) ? 'x'
+    : /(^|\.)twitch\.tv$/.test(host) ? 'twitch'
     : 'generic';
 
   // ---------- helpers ----------
@@ -131,6 +133,11 @@
     report();
   }
 
+  // Tell the panel about something that wasn't saved, and why (shown in its "Skipped & not saved" list).
+  function noteSkip(reason, url, meta = {}) {
+    chrome.runtime.sendMessage({ type: 'ag-skip', jobId: job && job.id, reason, url, meta: { album: job && job.album, pageUrl: location.href, site: SITE, ...meta } }).catch(() => {});
+  }
+
   // ---------- on-page overlay ----------
   let overlay = null;
   function renderOverlay() {
@@ -191,8 +198,40 @@
     return out;
   }
 
+  // X / Twitter: players stream in pieces, but each post's MP4 files are looked up by the panel from the post's id.
+  function xTweetIdFor(el) {
+    const art = el.closest('article');
+    if (art) {
+      const t = art.querySelector('a[href*="/status/"] time');
+      const a = t && t.closest('a');
+      const m = a && a.href.match(/\/status\/(\d+)/);
+      if (m) return m[1];
+    }
+    const m = location.pathname.match(/\/status\/(\d+)/);
+    return m ? m[1] : null;
+  }
+
+  function collectXVideos(map) {
+    document.querySelectorAll('[data-testid="videoPlayer"], [data-testid="videoComponent"], article video').forEach((el) => {
+      const id = xTweetIdFor(el);
+      if (id && !map.has('x:' + id)) map.set('x:' + id, { url: `https://x.com/i/status/${id}`, kind: 'video', resolve: 'xvideo', id, caption: '' });
+    });
+  }
+
+  // Twitch clips: each clip's page plays a plain MP4, which the panel reads from the clip's player.
+  function collectTwitchClips(map) {
+    document.querySelectorAll('a[href*="/clip/"], a[href*="clips.twitch.tv/"]').forEach((a) => {
+      const m = a.href.match(/\/clip\/([A-Za-z0-9_-]+)/) || a.href.match(/clips\.twitch\.tv\/([A-Za-z0-9_-]+)/);
+      if (!m || m[1] === 'create' || map.has('tw:' + m[1])) return;
+      if (location.pathname.includes('/clip/' + m[1])) return; // the clip on screen is saved from its own player
+      map.set('tw:' + m[1], { url: a.href, kind: 'video', resolve: 'pagevideo', id: m[1], caption: (a.getAttribute('aria-label') || a.textContent || '').trim().slice(0, 200) });
+    });
+  }
+
   // Every savable video on this page. Returns how many streamed (unsavable) players were seen, too.
   function collectVideos(map) {
+    if (SITE === 'x') { collectXVideos(map); return 0; }
+    if (SITE === 'twitch') collectTwitchClips(map);
     let streamed = 0;
     const add = (url, caption) => {
       if (!isSavableVideo(url)) return;
@@ -217,6 +256,8 @@
   function collectImages(map, minSize) {
     const add = (url, w, h, caption) => {
       if (!url || url.startsWith('data:') || url.startsWith('blob:')) return;
+      // X: a video's preview picture - the video itself is saved instead
+      if (SITE === 'x' && job && job.opts.videos && /(amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)/.test(url)) return;
       if (/\.svg(\?|$)/i.test(url)) return;
       if ((w || h) && Math.max(w, h) < minSize) return;
       const full = upgrade(url);
@@ -248,6 +289,7 @@
       while (!S.stop && stable < 4 && map.size < opts.max) {
         await gate();
         collectImages(map, opts.minSize);
+        if (opts.videos) collectVideos(map); // timelines (X…) drop posts once they scroll away
         S.found = map.size;
         S.phase = `Scrolling to load everything… ${map.size} found`;
         report();
@@ -259,14 +301,17 @@
       window.scrollTo(0, 0);
     }
     collectImages(map, opts.minSize);
-    if (opts.videos) S.videos += collectVideos(map);
+    if (opts.videos) {
+      const streamed = collectVideos(map);
+      if (streamed) { S.videos += streamed; noteSkip('streamed', location.href, { count: streamed }); }
+    }
     const list = [...map.values()].slice(0, opts.max);
     S.found = list.length;
     S.phase = `Saving ${list.length} ${opts.videos ? 'photos and videos' : 'images'}…`;
     report(true);
     for (const it of list) {
       if (S.stop) break;
-      await emit(it.url, { caption: it.caption, kind: it.kind || 'image' });
+      await emit(it.url, { caption: it.caption, kind: it.kind || 'image', resolve: it.resolve, id: it.id });
       await sleep(opts.delay);
     }
   }
@@ -391,7 +436,10 @@
     document.querySelectorAll('img').forEach((i) => { i.__agSrc = i.currentSrc || i.src; });
     // videos that are on this page itself (players, links to video files, the page's video data)
     const pageVideos = new Map();
-    if (opts.videos) S.videos += collectVideos(pageVideos);
+    if (opts.videos) {
+      const streamed = collectVideos(pageVideos);
+      if (streamed) { S.videos += streamed; noteSkip('streamed', location.href, { count: streamed }); }
+    }
     const items = list.slice(0, opts.max);
     S.found = items.length + pageVideos.size;
     const done = new Set();
@@ -414,7 +462,7 @@
       }
       const url = upgrade((found && found.url) || it.thumb);
       const kind = found ? found.kind : 'image';
-      if (done.has(url)) { S.skipped++; continue; }
+      if (done.has(url)) { S.skipped++; noteSkip('dup', url, { caption: it.img.alt || '', kind }); continue; }
       done.add(url);
       await emit(url, { caption: it.img.alt || '', kind });
       await sleep(opts.delay);
@@ -425,7 +473,7 @@
       if (done.has(url)) continue;
       done.add(url);
       S.phase = 'Saving the videos on this page…';
-      await emit(url, { caption: v.caption, kind: 'video' });
+      await emit(url, { caption: v.caption, kind: 'video', resolve: v.resolve, id: v.id });
       await sleep(opts.delay);
     }
   }
@@ -525,7 +573,7 @@
     S.phase = 'Saving…';
     for (const p of posts) {
       const all = redditMedia(p, opts.videos);
-      if (all.some((m) => m.skippedVideo)) { S.videos++; report(); }
+      if (all.some((m) => m.skippedVideo)) { S.videos++; report(); noteSkip('noRedditFile', 'https://www.reddit.com' + (p.permalink || ''), { caption: p.title, kind: 'video' }); }
       const imgs = all.filter((m) => !m.skippedVideo);
       for (let i = 0; i < imgs.length; i++) {
         if (S.stop || total >= opts.max) return;
@@ -737,7 +785,7 @@
       await fbEmitVideo(fbVideoId() || id, fbCaption());
       saved.add(id);
     }
-    else { S.videos++; saved.add(id); report(); }
+    else { S.videos++; saved.add(id); report(); noteSkip('fbNoMedia', location.href, { id }); }
     return src;
   }
 
@@ -839,7 +887,7 @@
           await fbClose();
           await sleep(opts.delay);
         }
-        if (!ok) { S.failed++; report(); }
+        if (!ok) { S.failed++; report(); noteSkip('fbOpenFail', `https://www.facebook.com/photo/?fbid=${id}`, { id }); }
       }
     } else if (fbIsOpen() && gridUrl) {
       await fbClose();
@@ -986,7 +1034,7 @@
           for (let i = 0; i < 20 && !S.stop && igCarouselNext(root); i++) { await sleep(700); igCollect(root, imgs); }
         }
         media = [...imgs.values()].map((it) => ({ url: it.url, kind: 'image', caption: it.alt }));
-        if (root && root.querySelector('video')) { S.videos++; report(); }
+        if (root && root.querySelector('video')) { S.videos++; report(); noteSkip('igNoVideo', location.href, { id: code, kind: 'video' }); }
       }
       let i = 0;
       for (const it of media) {
@@ -1007,6 +1055,7 @@
   // ---------- controller ----------
   async function run(newJob) {
     job = newJob;
+    job.opts = { ...job.opts, videos: true };
     job.album = job.opts.album || cleanTitle();
     Object.assign(S, { running: true, stop: false, paused: false, finished: false, found: 0, total: 0, done: 0, skipped: 0, failed: 0, videos: 0, phase: 'Starting…' });
     report(true);

@@ -45,9 +45,15 @@ With **Include videos** on (it is by default), KeepHawk saves videos along with 
 | Facebook | Videos in albums, on a **Videos** tab, or a video's own page. For each one KeepHawk briefly opens the video's page in a background tab to find its full-quality MP4 (with sound), then saves it. |
 | Instagram | Videos and reels, and every slide of a carousel, straight from Instagram's own data at full size. |
 | Reddit | Reddit-hosted videos. When Reddit offers a ready-made MP4 with sound it's saved as one file; otherwise the video is saved together with a separate “(sound)” file, because Reddit stores them apart. GIFV links are saved as MP4. |
+| X / Twitter | Videos and GIFs in posts on a profile, its Media tab, your timeline or a single post, at the best quality X offers (up to 4K), plus photos at full size. KeepHawk looks each post up through the public service behind X's embedded posts. Private (protected) posts can't be looked up. |
+| Twitch | Clips: the clip you're watching, or every clip on a channel's Clips page (each is read from its own player in a background tab). |
 | Any site | Video players, links to video files, and the video a page declares for sharing (`og:video`) or in its structured data (schema.org `VideoObject`). In “Open each photo” mode, a thumbnail that leads to a video page saves the video. |
 
-Videos that are **streamed** in small pieces instead of served as one file can't be saved; they're counted under “not saved”. That includes YouTube, X/Twitter and Twitch. Big videos are written straight to disk as they download, so they don't fill up memory.
+**Not supported:** YouTube (it deliberately blocks downloads), live streams and Twitch past broadcasts. Videos streamed in small pieces with no single file are listed as “not saved”. Big videos are written straight to disk as they download, so they don't fill up memory.
+
+## Skipped & not saved
+
+After a download, the **Skipped & not saved** list shows everything KeepHawk didn't save and **why**: for example *Already in the folder*, *found twice*, *“Include videos” is off*, *this file type is switched off*, or *Couldn't download* (with the error). Click **Save** on any of them to save it anyway, **Try again** on a failed one, or **Save all**. Items that can't be saved, such as streamed videos, have an **Open** button to view them on the site.
 
 ## Options (under "More options")
 - **File names:** `0001_photoID`, `Album 0001`, `date_0001`, `photoID` or `0001`.

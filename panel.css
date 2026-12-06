@@ -116,3 +116,22 @@ details.more[open] .caret { transform: rotate(180deg); }
   background: linear-gradient(135deg, #3b6cf6, #6b4cf6); animation: pop .25s; }
 @keyframes pop { from { transform: scale(.85); opacity: 0; } }
 .log { margin-top: 10px; font-size: 11.5px; color: var(--warn); max-height: 90px; overflow: auto; }
+
+/* "Skipped & not saved" list */
+.issues { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.issues-head { display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+.issues-head .caret { color: var(--muted); transition: transform .2s; font-size: 12px; }
+.issues.collapsed .caret { transform: rotate(-90deg); }
+.issues.collapsed .issues-list, .issues.collapsed .issues-help { display: none; }
+.issues-title { flex: 1; font-weight: 600; }
+.issues-count { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 4px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; text-align: center; }
+.issues-help { color: var(--muted); font-size: 11.5px; margin: 4px 0 6px; }
+.issues-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }
+.issue { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 9px; background: var(--bg); }
+.issue.done { opacity: .6; }
+.i-ico { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; background: var(--card); flex: none; font-size: 12px; }
+.i-text { flex: 1; min-width: 0; }
+.i-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.i-why { font-size: 11px; color: var(--muted); }
+.i-ok { font-size: 11px; color: var(--ok); font-weight: 600; flex: none; }
+.issue .btn.small { flex: none; padding: 4px 10px; }
