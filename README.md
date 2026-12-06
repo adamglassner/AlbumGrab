@@ -36,6 +36,17 @@ It uses your normal browser login, so it can save anything your account can alre
 
 **If the page reloads by itself** (Facebook sometimes does this), KeepHawk goes back to the page you started on and carries on. Photos it already saved are skipped.
 
+## Save button on photos & videos
+
+On any site, point at a photo or video and a small **⬇ Save** button appears in its top-right corner. Click it to save just that one:
+
+- **Photos** are saved at the largest size available. When a picture links straight to its full-size file, that file is saved.
+- **Videos** are saved the same way as in a full download: the full-quality MP4 on Facebook, X, Instagram and Reddit, and the clip file on Twitch.
+- Quick saves go into a **Quick saves** folder inside the place chosen under *Save to*. If KeepHawk can't use that folder right now (for example, after restarting the browser, before you've pressed Start once), they go to `Downloads\KeepHawk\Quick saves` instead.
+- The button turns green with **Saved**, or orange with **Can't save**. Point at an orange button to see why, for example a streamed video with no single file.
+
+Turn it on or off in the KeepHawk panel with **Show a save button when I point at a photo or video**. It's on by default.
+
 ## Videos
 
 With **Include videos** on (it is by default), KeepHawk saves videos along with the photos:

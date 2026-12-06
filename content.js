@@ -1,11 +1,14 @@
-// KeepHawk engine - injected into the page by the side panel.
-// It FINDS photos and hands each one to the KeepHawk panel, which saves it.
+// KeepHawk engine - runs on every page (and is injected again by the side panel if needed).
+// It FINDS photos and videos and hands each one to the KeepHawk panel, which saves it.
+// It also shows the on-page save button on photos and videos (Quick save).
 // Modes:
 //   viewer : steps through the photo viewer one photo at a time (Facebook, Instagram) - full quality
 //   reddit : reads Reddit's own JSON data (subreddit / user / post) - original files, galleries included
 //   page   : every large image on the page (any website), optionally auto-scrolling to load more
 (() => {
-  if (window.__albumGrabV2) return;
+  // Already running here? (After KeepHawk is updated, the old copy is cut off from the extension - then start fresh.)
+  if (window.__keephawkAlive && window.__keephawkAlive()) return;
+  window.__keephawkAlive = () => { try { return !!chrome.runtime.id; } catch (e) { return false; } };
   window.__albumGrabV2 = true;
 
   const S = {
@@ -1074,6 +1077,206 @@
     S.finished = true;
     report(true);
   }
+
+  // ---------- Quick save: the save button on photos and videos ----------
+  const QS = { enabled: false, host: null, btn: null, label: null, target: null, hideTimer: null, raf: 0, busy: false, x: -1, y: -1 };
+  const QS_MIN = 120; // smallest photo/video (px) that gets the button
+
+  function qsBuild() {
+    const old = document.getElementById('keephawk-quicksave');
+    if (old) old.remove();
+    const host = document.createElement('div');
+    host.id = 'keephawk-quicksave';
+    host.style.cssText = 'all:initial;position:fixed;z-index:2147483647;right:0;top:0;display:none;';
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = `<style>
+      .b{display:flex;align-items:center;gap:6px;height:32px;padding:0 9px;border-radius:999px;border:0;cursor:pointer;
+         background:rgba(20,22,28,.78);color:#fff;font:600 12px/1 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+         box-shadow:0 3px 12px rgba(0,0,0,.35);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);transition:background .15s, transform .15s}
+      .b:hover{background:linear-gradient(135deg,#3b6cf6,#6b4cf6);transform:scale(1.04)}
+      .b svg{width:16px;height:16px;flex:none}
+      .t{max-width:0;overflow:hidden;white-space:nowrap;transition:max-width .2s}
+      .b:hover .t,.b.busy .t,.b.ok .t,.b.err .t{max-width:240px}
+      .b.ok{background:#1f9d55}.b.err{background:#d9480f}
+      .s{width:14px;height:14px;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;animation:r .8s linear infinite;display:none}
+      .b.busy .s{display:block}.b.busy svg{display:none}
+      @keyframes r{to{transform:rotate(360deg)}}
+    </style>
+    <button class="b" title="Save with KeepHawk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg><span class="s"></span><span class="t">Save</span></button>`;
+    const btn = root.querySelector('.b');
+    btn.addEventListener('mouseenter', () => clearTimeout(QS.hideTimer));
+    btn.addEventListener('mouseleave', () => qsScheduleHide());
+    btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); qsSave(); }, true);
+    ['mousedown', 'mouseup', 'pointerdown', 'pointerup'].forEach((t) => btn.addEventListener(t, (e) => e.stopPropagation(), true));
+    document.documentElement.appendChild(host);
+    QS.host = host; QS.btn = btn; QS.label = root.querySelector('.t');
+  }
+
+  function qsSet(state, text) {
+    if (!QS.btn) return;
+    QS.btn.classList.remove('busy', 'ok', 'err');
+    if (state) QS.btn.classList.add(state);
+    QS.label.textContent = text || 'Save';
+  }
+
+  function qsMediaAt(x, y) {
+    for (const el of document.elementsFromPoint(x, y)) {
+      if (el === QS.host) return QS.target;
+      if (el.tagName !== 'IMG' && el.tagName !== 'VIDEO') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < QS_MIN || r.height < QS_MIN * 0.6) continue;
+      if (el.tagName === 'IMG' && (!(el.currentSrc || el.src) || /^data:/.test(el.currentSrc || el.src))) continue;
+      if (el.tagName === 'IMG' && /profile picture|avatar|emoji/i.test(el.alt || '')) continue;
+      return el;
+    }
+    return null;
+  }
+
+  function qsPlace() {
+    if (!QS.target || !document.contains(QS.target)) { qsHide(); return; }
+    const r = QS.target.getBoundingClientRect();
+    const top = Math.max(6, Math.min(r.top + 8, window.innerHeight - 40));
+    // anchored by its right edge, so it stays put while its label grows or shrinks
+    const right = Math.max(6, document.documentElement.clientWidth - Math.min(r.right, document.documentElement.clientWidth) + 8);
+    QS.host.style.display = 'block';
+    QS.host.style.top = top + 'px';
+    QS.host.style.right = right + 'px';
+  }
+
+  function qsHide() {
+    if (QS.busy) return;
+    QS.target = null;
+    if (QS.host) QS.host.style.display = 'none';
+  }
+  function qsPointerStillThere() {
+    if (QS.btn && QS.btn.matches(':hover')) return true;
+    if (!QS.target) return false;
+    const r = QS.target.getBoundingClientRect();
+    return QS.x >= r.left && QS.x <= r.right && QS.y >= r.top && QS.y <= r.bottom;
+  }
+  function qsScheduleHide() {
+    clearTimeout(QS.hideTimer);
+    QS.hideTimer = setTimeout(() => { if (!qsPointerStillThere()) qsHide(); }, 350);
+  }
+
+  function qsOnMove(e) {
+    QS.x = e.clientX; QS.y = e.clientY;
+    if (!QS.enabled || QS.raf) return;
+    const x = e.clientX, y = e.clientY;
+    QS.raf = requestAnimationFrame(() => {
+      QS.raf = 0;
+      if (QS.busy) return;
+      const el = qsMediaAt(x, y);
+      if (el) {
+        clearTimeout(QS.hideTimer);
+        if (el !== QS.target) { QS.target = el; qsSet(null); }
+        qsPlace();
+      } else if (QS.target) qsScheduleHide();
+    });
+  }
+
+  function qsSetEnabled(on) {
+    QS.enabled = !!on;
+    if (QS.enabled && !QS.host) qsBuild();
+    if (!QS.enabled) qsHide();
+  }
+
+  // Work out what to save for the photo or video under the button.
+  async function qsResolve(el) {
+    const isVideo = el.tagName === 'VIDEO';
+    const idName = (id) => `${SITE === 'generic' ? host.replace(/^www\./, '') : SITE} ${id}`;
+    if (!isVideo) {
+      // a picture that links straight to its full-size file: save that file
+      const link = el.closest('a[href]');
+      const full = link && /^https?:/i.test(link.href) && IMG_EXT.test(link.href) ? link.href : null;
+      const url = upgrade(full || bestSrc(el));
+      if (!url || !/^https?:/i.test(url)) throw new Error('This picture has no file to save');
+      const id = (SITE === 'facebook' && fbPhotoId()) || (url.split('?')[0].split('/').pop() || '').replace(/\.[a-z0-9]+$/i, '');
+      return { url, kind: 'image', name: idName(id || 'photo') };
+    }
+    // videos
+    const direct = [el.currentSrc, el.src, ...[...el.querySelectorAll('source')].map((s) => s.src)].find(isSavableVideo);
+    if (SITE === 'x') {
+      const id = xTweetIdFor(el);
+      if (!id) throw new Error('Couldn’t tell which post this video is from');
+      return { resolve: 'xvideo', id, kind: 'video', name: idName(id) };
+    }
+    if (SITE === 'facebook') {
+      const box = el.closest('[role="article"], [role="dialog"], [role="main"]') || document;
+      const link = [el.closest('a[href]'), ...box.querySelectorAll('a[href]')].find((a) => a && fbVideoId(a.href));
+      const id = (link && fbVideoId(link.href)) || fbVideoId(location.href);
+      if (!id) throw new Error('Open the video itself, then click Save again');
+      const u = fbVideoFromScripts(id);
+      return u ? { url: u, kind: 'video', name: idName(id) } : { resolve: 'fbvideo', id, kind: 'video', name: idName(id) };
+    }
+    if (SITE === 'instagram') {
+      const box = el.closest('article, [role="dialog"]') || document;
+      const a = box.querySelector('a[href*="/p/"], a[href*="/reel/"]');
+      const m = (a && a.href.match(/\/(?:p|reel|tv)\/([^/?#]+)/)) || location.pathname.match(/\/(?:p|reel|tv)\/([^/?#]+)/);
+      const code = m && m[1];
+      const media = code && await igApiMedia(code);
+      const vids = (media || []).filter((x) => x.kind === 'video').map((x) => x.url);
+      if (vids.length) return { urls: vids, kind: 'video', name: idName(code) };
+      if (direct) return { url: direct, kind: 'video', name: idName(code || 'video') };
+      throw new Error('Instagram didn’t share this video’s file');
+    }
+    if (SITE === 'reddit') {
+      const post = el.closest('shreddit-post');
+      let permalink = post && (post.getAttribute('permalink') || post.getAttribute('content-href'));
+      if (!permalink) { const a = (el.closest('article') || document).querySelector('a[href*="/comments/"]'); permalink = a && new URL(a.href).pathname; }
+      if (!permalink && /\/comments\//.test(location.pathname)) permalink = location.pathname;
+      if (permalink) {
+        try {
+          const res = await fetch(new URL(permalink, location.origin).pathname.replace(/\/+$/, '') + '/.json?raw_json=1', { credentials: 'include' });
+          const j = await res.json();
+          const d = (Array.isArray(j) ? j[0] : j).data.children[0].data;
+          const v = redditVideo(d.crosspost_parent_list && d.crosspost_parent_list[0] ? d.crosspost_parent_list[0] : d);
+          if (v) return { url: v.url, audio: v.audio, kind: 'video', name: idName(d.id) };
+        } catch (e) { /* fall through */ }
+      }
+    }
+    if (direct) {
+      const id = (direct.split('?')[0].split('/').pop() || 'video').replace(/\.[a-z0-9]+$/i, '');
+      return { url: upgrade(direct), kind: 'video', name: idName(id) };
+    }
+    throw new Error(SITE === 'twitch' ? 'Live streams and past broadcasts can’t be saved - clips can'
+      : 'This video is streamed in pieces, so there’s no single file to save');
+  }
+
+  async function qsSave() {
+    const el = QS.target;
+    if (!el || QS.busy) return;
+    QS.busy = true;
+    qsSet('busy', el.tagName === 'VIDEO' ? 'Finding the video…' : 'Saving…');
+    qsPlace();
+    let result;
+    try {
+      const what = await qsResolve(el);
+      if (what.resolve) qsSet('busy', 'Finding the video…');
+      result = await chrome.runtime.sendMessage({ type: 'kh-quick-save', ...what });
+    } catch (e) {
+      result = { ok: false, error: /context invalidated/i.test(e.message) ? 'KeepHawk was updated - reload this page' : e.message };
+    }
+    QS.busy = false;
+    if (result && result.ok) {
+      qsSet('ok', `Saved${result.count > 1 ? ` ${result.count}` : ''}`);
+      QS.btn.title = result.fellBack ? 'Saved to Downloads - open KeepHawk and press Start once to allow your folder again' : `Saved to ${result.where}`;
+    } else {
+      const why = (result && result.error) || 'Couldn’t save';
+      qsSet('err', why.length > 34 ? 'Can’t save - point here for why' : why);
+      QS.btn.title = why;
+    }
+    qsPlace();
+    setTimeout(() => { if (!QS.busy && QS.target === el) { qsSet(null); QS.btn.title = 'Save with KeepHawk'; } }, 4500);
+  }
+
+  try {
+    chrome.storage.local.get({ hoverButton: true }).then((s) => qsSetEnabled(s.hoverButton)).catch(() => {});
+    chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.hoverButton) qsSetEnabled(ch.hoverButton.newValue); });
+  } catch (e) { /* extension reloaded */ }
+  document.addEventListener('mousemove', qsOnMove, { passive: true, capture: true });
+  window.addEventListener('scroll', () => { if (QS.target) qsPlace(); }, { passive: true, capture: true });
+  window.addEventListener('resize', () => { if (QS.target) qsPlace(); }, { passive: true });
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg) return;
