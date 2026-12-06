@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "KeepHawk - Photo & Album Downloader",
+  "name": "KeepHawk - Photo & Video Downloader",
   "short_name": "KeepHawk",
-  "version": "2.3.0",
-  "description": "Save photos and whole albums from Facebook, Instagram, Reddit and almost any website straight into a folder you choose.",
+  "version": "2.4.0",
+  "description": "Save photos, videos and whole albums from Facebook, Instagram, Reddit and almost any website straight into a folder you choose.",
   "minimum_chrome_version": "116",
   "permissions": ["downloads", "storage", "scripting", "sidePanel"],
   "host_permissions": ["<all_urls>"],

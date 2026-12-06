@@ -5,14 +5,14 @@ const $ = (id) => document.getElementById(id);
 const DEFAULTS = {
   saveMode: 'folder', folderName: '', perAlbum: true, naming: 'num_id', delay: 700, max: 5000,
   minSize: 120, skipExisting: true, scroll: true, csv: false, overlay: true,
-  types: ['jpg', 'png', 'webp', 'gif', 'other'], modes2: {}
+  types: ['jpg', 'png', 'webp', 'gif', 'other'], modes2: {}, videos: true
 };
 
 const MODES = {
-  viewer: { ico: '✨', title: 'Open each photo - full size', badge: 'Best', desc: 'Opens every photo in the big viewer and saves that large, full-resolution version.' },
-  open:   { ico: '✨', title: 'Open each photo - full size', badge: 'Best', desc: 'Follows every thumbnail to its full-size photo (link, photo page or pop-up viewer) and saves that.' },
-  reddit: { ico: '🧡', title: 'Whole subreddit, user or post', badge: 'Best', desc: 'Original full-size files straight from Reddit, galleries included.' },
-  page:   { ico: '⚡', title: 'Quick - images as shown on the page', desc: 'Faster, but saves pictures only at the size the page shows them.' }
+  viewer: { ico: '✨', title: 'Open each photo - full size', badge: 'Best', desc: 'Opens every photo in the big viewer and saves that large, full-resolution version. Videos are saved too.' },
+  open:   { ico: '✨', title: 'Open each photo - full size', badge: 'Best', desc: 'Follows every thumbnail to its full-size photo or video (link, photo page or pop-up viewer) and saves that.' },
+  reddit: { ico: '🧡', title: 'Whole subreddit, user or post', badge: 'Best', desc: 'Original full-size files straight from Reddit, galleries and videos included.' },
+  page:   { ico: '⚡', title: 'Quick - what is on the page', desc: 'Faster: saves pictures at the size the page shows them, plus its video files.' }
 };
 const SITE_MODES = { facebook: ['viewer'], instagram: ['viewer'], reddit: ['reddit', 'open'], generic: ['open', 'page'] };
 const SITE_ICON = { facebook: '📘', instagram: '📸', reddit: '👽', generic: '🌐' };
@@ -42,6 +42,7 @@ function bindSettingsUI() {
   $('scroll').checked = settings.scroll;
   $('csv').checked = settings.csv;
   $('overlay').checked = settings.overlay;
+  $('videos').checked = settings.videos;
   document.querySelectorAll('#types input').forEach((c) => { c.checked = settings.types.includes(c.value); });
   segSet('saveSeg', settings.saveMode);
   segSet('speedSeg', String(settings.delay));
@@ -50,7 +51,7 @@ function bindSettingsUI() {
   $('naming').onchange = () => save({ naming: $('naming').value });
   $('max').onchange = () => save({ max: Math.max(1, +$('max').value || DEFAULTS.max) });
   $('minSize').onchange = () => save({ minSize: Math.max(0, +$('minSize').value || 0) });
-  for (const k of ['skipExisting', 'scroll', 'csv', 'overlay']) $(k).onchange = () => save({ [k]: $(k).checked });
+  for (const k of ['skipExisting', 'scroll', 'csv', 'overlay', 'videos']) $(k).onchange = () => save({ [k]: $(k).checked });
   document.querySelectorAll('#types input').forEach((c) => {
     c.onchange = () => save({ types: [...document.querySelectorAll('#types input:checked')].map((x) => x.value) });
   });
@@ -173,12 +174,15 @@ function updateHint() {
 }
 
 // ---------------- saving ----------------
-const EXT_BY_TYPE = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif', 'image/bmp': 'bmp', 'image/heic': 'heic', 'video/mp4': 'mp4' };
+const EXT_BY_TYPE = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif', 'image/bmp': 'bmp', 'image/heic': 'heic',
+  'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'video/x-m4v': 'm4v', 'video/x-matroska': 'mkv', 'video/ogg': 'ogv',
+  'audio/mp4': 'm4a', 'audio/mpeg': 'mp3', 'audio/webm': 'weba' };
+const VIDEO_EXTS = ['mp4', 'webm', 'mov', 'm4v', 'mkv', 'ogv'];
 function extFromUrl(url) {
   try {
     const u = new URL(url);
     if (/dst-jpg/.test(u.search)) return 'jpg'; // Facebook/Instagram serve JPGs from .png-looking URLs
-    const m = u.pathname.match(/\.(jpe?g|png|gif|webp|avif|bmp|heic)$/i);
+    const m = u.pathname.match(/\.(jpe?g|png|gif|webp|avif|bmp|heic|mp4|webm|mov|m4v|mkv|ogv|m4a|mp3)$/i);
     if (m) return m[1].toLowerCase().replace('jpeg', 'jpg');
     const f = u.searchParams.get('format');
     if (f && /^(jpe?g|png|webp|gif)$/i.test(f)) return f.toLowerCase().replace('jpeg', 'jpg');
@@ -194,7 +198,8 @@ function clean(s, fallback = '') {
   out = out.replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 80).trim();
   return !out || RESERVED.test(out) ? fallback : out;
 }
-const typeAllowed = (ext) => settings.types.includes(['jpg', 'png', 'webp', 'gif'].includes(ext) ? ext : 'other');
+const typeAllowed = (ext) => VIDEO_EXTS.includes(ext) || ['m4a', 'mp3', 'weba'].includes(ext) ? settings.videos
+  : settings.types.includes(['jpg', 'png', 'webp', 'gif'].includes(ext) ? ext : 'other');
 
 function buildName(meta, ext) {
   const n = String(job.nextNum).padStart(4, '0');
@@ -252,43 +257,116 @@ async function handleItem(url, meta) {
   const key = (meta.id || stemFromUrl(url) || url).toLowerCase();
   if (job.savedKeys.has(key)) return 'skipped';
   if (alreadySaved(meta)) { job.savedKeys.add(key); return 'skipped'; }
+  const isVideo = meta.kind === 'video';
+  if (isVideo && !settings.videos) return 'skipped';
   try {
-    if (settings.saveMode === 'folder') {
-      const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const blob = await res.blob();
-      const type = (blob.type || '').split(';')[0];
-      if (type && !type.startsWith('image/')) throw new Error('not an image (' + type + ')');
-      const ext = EXT_BY_TYPE[type] || extFromUrl(url) || 'jpg';
-      if (!typeAllowed(ext)) return 'skipped';
-      const name = buildName(meta, ext);
-      const fh = await job.dir.getFileHandle(name, { create: true });
-      const w = await fh.createWritable();
-      await w.write(blob);
-      await w.close();
-      job.existing.add(name.toLowerCase());
-      job.existingIds.add(clean(meta.id || stemFromUrl(url), 'photo').slice(0, 60).toLowerCase());
-      job.nextNum++;
-      addThumb(URL.createObjectURL(blob), true);
-      job.rows.push([name, meta.caption || '', meta.pageUrl || '', url, meta.date || '', meta.author || '']);
-    } else {
-      const ext = extFromUrl(url) || 'jpg';
-      if (!typeAllowed(ext)) return 'skipped';
-      const name = buildName(meta, ext);
-      const id = await chrome.downloads.download({ url, filename: `${job.subPath}/${name}`, conflictAction: 'uniquify', saveAs: false });
-      if (id === undefined) throw new Error('download refused');
-      job.existing.add(name.toLowerCase());
-      job.existingIds.add(clean(meta.id || stemFromUrl(url), 'photo').slice(0, 60).toLowerCase());
-      job.nextNum++;
-      addThumb(url, false);
-      job.rows.push([name, meta.caption || '', meta.pageUrl || '', url, meta.date || '', meta.author || '']);
+    // Facebook videos: look up the video's full-quality MP4 first
+    if (meta.resolve === 'fbvideo') {
+      url = await resolveFacebookVideo(meta.id);
+      if (!url) throw new Error(`couldn't find the file for Facebook video ${meta.id}`);
+      meta.url = url;
     }
+    const name = await saveOne(url, meta, isVideo);
+    if (name === null) return 'skipped';
+    // Reddit: the sound is a separate file - save it next to the video
+    if (isVideo && Array.isArray(meta.audio) && meta.audio.length) await saveRedditAudio(meta.audio, name);
     job.savedKeys.add(key);
     return 'saved';
   } catch (e) {
-    logError(`${e.message} - ${url.slice(0, 80)}`);
+    logError(`${e.message} - ${String(url).slice(0, 80)}`);
     return 'failed';
   }
+}
+
+// Saves one file. Returns its file name, or null when its type is switched off.
+async function saveOne(url, meta, isVideo, forcedName) {
+  if (settings.saveMode === 'folder') {
+    const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const media = type.startsWith('video/') || type.startsWith('audio/') || (isVideo && (!type || type === 'application/octet-stream' || type === 'binary/octet-stream'));
+    if (type && !type.startsWith('image/') && !media) throw new Error(`not a photo or video (${type})`);
+    const ext = EXT_BY_TYPE[type] || extFromUrl(url) || (media ? 'mp4' : 'jpg');
+    if (!typeAllowed(ext)) { res.body && res.body.cancel(); return null; }
+    const name = forcedName ? `${forcedName}.${ext}` : buildName(meta, ext);
+    const fh = await job.dir.getFileHandle(name, { create: true });
+    const w = await fh.createWritable();
+    if (media) {
+      // stream big files straight to disk instead of holding them in memory
+      await res.body.pipeTo(w);
+      if (!forcedName) addVideoThumb();
+    } else {
+      const blob = await res.blob();
+      await w.write(blob);
+      await w.close();
+      addThumb(URL.createObjectURL(blob), true);
+    }
+    noteSaved(name, meta, url, !forcedName);
+    return name;
+  }
+  const ext = extFromUrl(url) || (isVideo ? 'mp4' : 'jpg');
+  if (!typeAllowed(ext)) return null;
+  const name = forcedName ? `${forcedName}.${ext}` : buildName(meta, ext);
+  const id = await chrome.downloads.download({ url, filename: `${job.subPath}/${name}`, conflictAction: 'uniquify', saveAs: false });
+  if (id === undefined) throw new Error('download refused');
+  if (!forcedName) { if (isVideo) addVideoThumb(); else addThumb(url, false); }
+  noteSaved(name, meta, url, !forcedName);
+  return name;
+}
+
+function noteSaved(name, meta, url, counts) {
+  job.existing.add(name.toLowerCase());
+  if (counts) {
+    job.existingIds.add(clean(meta.id || stemFromUrl(url), 'photo').slice(0, 60).toLowerCase());
+    job.nextNum++;
+  }
+  job.rows.push([name, meta.caption || '', meta.pageUrl || '', url, meta.date || '', meta.author || '']);
+}
+
+async function saveRedditAudio(candidates, videoName) {
+  const base = videoName.replace(/\.[a-z0-9]+$/i, '') + ' (sound)';
+  for (const u of candidates) {
+    try {
+      const head = await fetch(u, { method: 'HEAD', credentials: 'omit' });
+      if (!head.ok) continue;
+      await saveOne(u, { id: '', caption: 'sound for ' + videoName }, true, base);
+      return;
+    } catch (e) { /* try the next name */ }
+  }
+}
+
+// Facebook only puts a video's MP4 address in the page when that video's own page is opened,
+// so open it in a background tab, read the address and close the tab again.
+async function resolveFacebookVideo(id) {
+  let tabId = null;
+  try {
+    const t = await chrome.tabs.create({ url: `https://www.facebook.com/watch/?v=${id}`, active: false });
+    tabId = t.id;
+    for (let i = 0; i < 25 && job && job.running; i++) {
+      await sleep(1000);
+      try {
+        const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: findFacebookVideoUrl, args: [id] });
+        if (r && r.result) return r.result;
+      } catch (e) { /* page still loading */ }
+    }
+    return null;
+  } finally {
+    if (tabId !== null) chrome.tabs.remove(tabId).catch(() => {});
+  }
+}
+
+// Runs inside the video's page (must not use anything outside itself).
+function findFacebookVideoUrl(id) {
+  const text = [...document.querySelectorAll('script')].map((s) => s.textContent).join('\n');
+  for (const key of ['browser_native_hd_url', 'browser_native_sd_url', 'playable_url_quality_hd', 'playable_url']) {
+    const re = new RegExp('"' + key + '":"((?:[^"\\\\]|\\\\.)+)"', 'g');
+    let m;
+    while ((m = re.exec(text))) {
+      const around = text.slice(Math.max(0, m.index - 5000), m.index + 5000);
+      if (around.includes(id)) { try { return JSON.parse('"' + m[1] + '"'); } catch (e) {} }
+    }
+  }
+  return null;
 }
 
 async function writeCsv() {
@@ -313,13 +391,23 @@ async function writeCsv() {
 
 // ---------------- progress UI ----------------
 function addThumb(src, revoke) {
-  const box = $('thumbs');
   const img = document.createElement('img');
   img.src = src;
-  box.prepend(img);
+  pushThumb(img);
+}
+function addVideoThumb() {
+  const tile = document.createElement('div');
+  tile.className = 'vthumb';
+  tile.textContent = '▶';
+  tile.title = 'Video saved';
+  pushThumb(tile);
+}
+function pushThumb(el) {
+  const box = $('thumbs');
+  box.prepend(el);
   while (box.children.length > 12) {
     const old = box.lastElementChild;
-    if (old.src.startsWith('blob:')) URL.revokeObjectURL(old.src);
+    if (old.src && old.src.startsWith('blob:')) URL.revokeObjectURL(old.src);
     old.remove();
   }
 }
@@ -378,7 +466,7 @@ async function start() {
     : `→ Downloads › ${job.subPath.replace(/\//g, ' › ')}`;
   showRunning(true);
   renderProgress({ phase: 'Starting…', done: 0, skipped: 0, failed: 0, videos: 0, running: true });
-  job.opts = { mode, album: job.album, delay: settings.delay, max: settings.max, minSize: settings.minSize, scroll: settings.scroll, overlay: settings.overlay };
+  job.opts = { mode, album: job.album, delay: settings.delay, max: settings.max, minSize: settings.minSize, scroll: settings.scroll, overlay: settings.overlay, videos: settings.videos };
   await chrome.tabs.sendMessage(tab.id, { type: 'ag-start', jobId: job.id, opts: job.opts });
 }
 

@@ -1,4 +1,4 @@
-# KeepHawk – Photo & Album Downloader (Chrome + Edge)
+# KeepHawk – Photo & Video Downloader (Chrome + Edge)
 
 *Formerly AlbumGrab.*
 
@@ -35,6 +35,19 @@ It uses your normal browser login, so it can save anything your account can alre
 **Keep the panel open while it runs.** Closing it stops the download. You can use other tabs, but leave the Facebook/Instagram tab itself alone while it's stepping through photos.
 
 **If the page reloads by itself** (Facebook sometimes does this), KeepHawk goes back to the page you started on and carries on. Photos it already saved are skipped.
+
+## Videos
+
+With **Include videos** on (it is by default), KeepHawk saves videos along with the photos:
+
+| Site | How videos are saved |
+|---|---|
+| Facebook | Videos in albums, on a **Videos** tab, or a video's own page. For each one KeepHawk briefly opens the video's page in a background tab to find its full-quality MP4 (with sound), then saves it. |
+| Instagram | Videos and reels, and every slide of a carousel, straight from Instagram's own data at full size. |
+| Reddit | Reddit-hosted videos. When Reddit offers a ready-made MP4 with sound it's saved as one file; otherwise the video is saved together with a separate “(sound)” file, because Reddit stores them apart. GIFV links are saved as MP4. |
+| Any site | Video players, links to video files, and the video a page declares for sharing (`og:video`) or in its structured data (schema.org `VideoObject`). In “Open each photo” mode, a thumbnail that leads to a video page saves the video. |
+
+Videos that are **streamed** in small pieces instead of served as one file can't be saved; they're counted under “not saved”. That includes YouTube, X/Twitter and Twitch. Big videos are written straight to disk as they download, so they don't fill up memory.
 
 ## Options (under "More options")
 - **File names:** `0001_photoID`, `Album 0001`, `date_0001`, `photoID` or `0001`.

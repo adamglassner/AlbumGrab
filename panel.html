@@ -9,7 +9,7 @@
 <body>
   <header class="top">
     <img class="logo" src="icons/icon48.png" alt="">
-    <div class="brand"><div class="name">KeepHawk</div><div class="tag">Photo &amp; album downloader</div></div>
+    <div class="brand"><div class="name">KeepHawk</div><div class="tag">Photo &amp; video downloader</div></div>
     <span class="chip" id="siteChip">…</span>
   </header>
 
@@ -30,6 +30,8 @@
       <section class="card">
         <h2>What to download</h2>
         <div id="modes" class="modes"></div>
+        <label class="toggle"><input type="checkbox" id="videos"><span></span>Include videos</label>
+        <div class="help indent" id="videosHelp">Saves videos that the site keeps as one file (MP4, WebM, MOV). Streamed videos - YouTube, X, Twitch - can't be saved.</div>
       </section>
 
       <section class="card">
@@ -102,6 +104,7 @@
             <label><input type="checkbox" value="gif"> GIF</label>
             <label><input type="checkbox" value="other"> Other</label>
           </div>
+          <div class="help">Videos are switched on or off with “Include videos” above.</div>
         </div>
       </details>
     </div>
@@ -119,7 +122,7 @@
         <div class="stat ok"><b id="stSaved">0</b><span>saved</span></div>
         <div class="stat"><b id="stSkipped">0</b><span>skipped</span></div>
         <div class="stat warn"><b id="stFailed">0</b><span>failed</span></div>
-        <div class="stat"><b id="stVideos">0</b><span>videos</span></div>
+        <div class="stat"><b id="stVideos">0</b><span>not saved</span></div>
       </div>
       <div class="thumbs" id="thumbs"></div>
       <div class="log hidden" id="log"></div>

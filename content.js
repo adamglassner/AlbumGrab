@@ -60,7 +60,10 @@
       if (u.hostname === 'preview.redd.it') return `https://i.redd.it${u.pathname}`;
       if (u.hostname === 'pbs.twimg.com' && u.pathname.startsWith('/media/')) { u.searchParams.set('name', 'orig'); return u.href; }
       if (u.hostname === 'i.pinimg.com') { u.pathname = u.pathname.replace(/^\/\d+x\d*\//, '/736x/'); return u.href; }
-      if (u.hostname === 'i.imgur.com') { u.pathname = u.pathname.replace(/^\/([A-Za-z0-9]{7})[smltbh]\.(\w+)$/, '/$1.$2'); return u.href; }
+      if (u.hostname === 'i.imgur.com') {
+        u.pathname = u.pathname.replace(/^\/([A-Za-z0-9]{7})[smltbh]\.(\w+)$/, '/$1.$2').replace(/\.gifv$/i, '.mp4');
+        return u.href;
+      }
       return u.href;
     } catch (e) { return url; }
   }
@@ -149,6 +152,67 @@
     if (!S.running) setTimeout(() => overlay && overlay.remove(), 6000);
   }
 
+  // ---------- videos (any site) ----------
+  // A video can be saved when the site serves it as one file (MP4, WebM, MOV…). Videos that are streamed in
+  // small pieces (blob: players, .m3u8/.mpd playlists - YouTube, X, Twitch…) have no single file, so they're skipped.
+  const VIDEO_EXT = /\.(mp4|webm|mov|m4v|mkv|ogv)(\?|#|$)/i;
+  const STREAM_EXT = /\.(m3u8|mpd)(\?|#|$)/i;
+
+  function isSavableVideo(u) {
+    return !!u && /^https?:/i.test(u) && !STREAM_EXT.test(u);
+  }
+
+  // schema.org VideoObject "contentUrl" in the page's structured data (many sites publish it)
+  function ldVideos(doc, base) {
+    const out = [];
+    const walk = (o) => {
+      if (!o || typeof o !== 'object') return;
+      if (Array.isArray(o)) { o.forEach(walk); return; }
+      const t = [].concat(o['@type'] || []);
+      if (t.includes('VideoObject') && typeof o.contentUrl === 'string') {
+        out.push({ url: new URL(o.contentUrl, base).href, caption: o.name || o.description || '' });
+      }
+      for (const k of Object.keys(o)) if (o[k] && typeof o[k] === 'object') walk(o[k]);
+    };
+    doc.querySelectorAll('script[type="application/ld+json"]').forEach((s) => { try { walk(JSON.parse(s.textContent)); } catch (e) {} });
+    return out;
+  }
+
+  // og:video / twitter:player:stream - only when they point straight at a video file
+  function metaVideos(doc, base) {
+    const out = [];
+    doc.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"], meta[name="twitter:player:stream"]').forEach((m) => {
+      const c = m.getAttribute('content');
+      if (!c) return;
+      const u = new URL(c, base).href;
+      const typeMeta = doc.querySelector('meta[property="og:video:type"]');
+      if (VIDEO_EXT.test(u) || (typeMeta && /^video\/(mp4|webm|quicktime)/i.test(typeMeta.getAttribute('content') || ''))) out.push({ url: u, caption: '' });
+    });
+    return out;
+  }
+
+  // Every savable video on this page. Returns how many streamed (unsavable) players were seen, too.
+  function collectVideos(map) {
+    let streamed = 0;
+    const add = (url, caption) => {
+      if (!isSavableVideo(url)) return;
+      const full = upgrade(url);
+      const key = full.split('#')[0];
+      if (!map.has(key)) map.set(key, { url: full, caption: caption || '', kind: 'video' });
+    };
+    document.querySelectorAll('video').forEach((v) => {
+      if (v.closest('#albumgrab-overlay')) return;
+      const srcs = [v.currentSrc, v.getAttribute('src') && new URL(v.getAttribute('src'), location.href).href,
+        ...[...v.querySelectorAll('source[src]')].map((s) => new URL(s.getAttribute('src'), location.href).href)].filter(Boolean);
+      const good = srcs.filter(isSavableVideo);
+      if (good.length) add(good[0], v.getAttribute('aria-label') || v.title || '');
+      else if (srcs.length || v.readyState > 0) streamed++;
+    });
+    document.querySelectorAll('a[href]').forEach((a) => { if (VIDEO_EXT.test(a.href)) add(a.href, a.textContent.trim().slice(0, 200)); });
+    for (const v of [...ldVideos(document, location.href), ...metaVideos(document, location.href)]) add(v.url, v.caption);
+    return streamed;
+  }
+
   // ---------- page mode (any site) ----------
   function collectImages(map, minSize) {
     const add = (url, w, h, caption) => {
@@ -195,13 +259,14 @@
       window.scrollTo(0, 0);
     }
     collectImages(map, opts.minSize);
+    if (opts.videos) S.videos += collectVideos(map);
     const list = [...map.values()].slice(0, opts.max);
     S.found = list.length;
-    S.phase = `Saving ${list.length} images…`;
+    S.phase = `Saving ${list.length} ${opts.videos ? 'photos and videos' : 'images'}…`;
     report(true);
     for (const it of list) {
       if (S.stop) break;
-      await emit(it.url, { caption: it.caption });
+      await emit(it.url, { caption: it.caption, kind: it.kind || 'image' });
       await sleep(opts.delay);
     }
   }
@@ -229,14 +294,24 @@
     try { return (new URL(url, location.href).pathname.split('/').pop() || '').replace(/\.[a-z0-9]+$/i, '').replace(/[-_](\d{2,4}x\d{2,4}|thumb|small|medium|s\d+)$/i, '').toLowerCase(); } catch (e) { return ''; }
   }
 
-  async function bigFromPage(href, thumb) {
+  // Returns { url, kind: 'image' | 'video' } or null.
+  async function bigFromPage(href, thumb, wantVideos) {
     const res = await fetch(href, { credentials: 'include' });
     if (!res.ok) return null;
     const type = res.headers.get('content-type') || '';
-    if (type.startsWith('image/')) return href;
+    if (type.startsWith('image/')) return { url: href, kind: 'image' };
+    if (type.startsWith('video/')) return wantVideos ? { url: href, kind: 'video' } : null;
     if (!type.includes('html')) return null;
     const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
     const abs = (u) => { try { return new URL(u, href).href; } catch (e) { return null; } };
+    // A video page: the thumbnail is only its poster, so save the video itself
+    if (wantVideos) {
+      const vids = [...ldVideos(doc, href), ...metaVideos(doc, href)];
+      doc.querySelectorAll('video[src], video source[src]').forEach((v) => vids.push({ url: abs(v.getAttribute('src')) }));
+      const v = vids.find((x) => isSavableVideo(x.url));
+      if (v) return { url: v.url, kind: 'video' };
+    }
+    const pick = (u) => (u ? { url: u, kind: 'image' } : null);
     const imgs = [...doc.querySelectorAll('img')].map((i) => {
       const ss = i.getAttribute('srcset') || i.getAttribute('data-srcset');
       const u = abs((ss && bestFromSrcset(ss)) || i.getAttribute('data-src') || i.getAttribute('data-full') || i.getAttribute('src') || '');
@@ -246,27 +321,36 @@
     // 1) same picture as the thumbnail, in a bigger size
     const ts = stem(thumb);
     const same = ts.length > 3 && imgs.find((x) => stem(x.u) === ts && x.u !== thumb);
-    if (same) return same.u;
+    if (same) return pick(same.u);
     // 2) a link on the page straight to an image file ("view full size", "download")
     const full = [...doc.querySelectorAll('a[href]')].map((a) => abs(a.getAttribute('href'))).find((u) => u && IMG_EXT.test(u) && stem(u) === ts);
-    if (full) return full;
+    if (full) return pick(full);
     // 3) the page's main picture as declared for sharing
     const og = doc.querySelector('meta[property="og:image"], meta[name="og:image"], meta[name="twitter:image"], link[rel="image_src"]');
     const ogu = og && abs(og.getAttribute('content') || og.getAttribute('href'));
-    if (ogu) return ogu;
+    if (ogu) return pick(ogu);
     // 4) the biggest picture on the page
     const big = imgs.sort((a, b) => b.area - a.area || b.hasSet - a.hasSet)[0];
-    return big ? big.u : null;
+    return big ? pick(big.u) : null;
   }
 
-  async function bigFromLightbox(img) {
+  async function bigFromLightbox(img, wantVideos) {
     const before = new Set(document.querySelectorAll('img'));
+    const beforeVideos = new Set(document.querySelectorAll('video'));
+    let video = null;
     const r0 = img.getBoundingClientRect();
     const startUrl = location.href;
     img.scrollIntoView({ block: 'center' });
     await sleep(150);
     img.click();
     const big = await waitFor(() => {
+      if (wantVideos) {
+        for (const v of document.querySelectorAll('video')) {
+          if (beforeVideos.has(v) || !visible(v)) continue;
+          const u = [v.currentSrc, ...[...v.querySelectorAll('source[src]')].map((s) => s.src)].find(isSavableVideo);
+          if (u) { video = u; return v; }
+        }
+      }
       for (const i of document.querySelectorAll('img')) {
         if (i === img) continue;
         const r = i.getBoundingClientRect();
@@ -275,14 +359,14 @@
       }
       return null;
     }, 4000);
-    const url = big ? bestSrc(big) : null;
+    const found = video ? { url: video, kind: 'video' } : big ? { url: bestSrc(big), kind: 'image' } : null;
     // close the viewer again
     const close = [...document.querySelectorAll('[aria-label="Close"], [aria-label="close"], [title="Close"], .close, .lightbox-close, button.mfp-close, .fancybox-close, .pswp__button--close')].find(visible);
     if (close) close.click();
     else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
     await sleep(400);
     if (location.href !== startUrl) { history.back(); await sleep(800); }
-    return url;
+    return found;
   }
 
   async function runOpen(opts) {
@@ -305,8 +389,11 @@
     window.scrollTo(0, 0);
     // remember each thumbnail's current picture so a lightbox swap can be noticed
     document.querySelectorAll('img').forEach((i) => { i.__agSrc = i.currentSrc || i.src; });
+    // videos that are on this page itself (players, links to video files, the page's video data)
+    const pageVideos = new Map();
+    if (opts.videos) S.videos += collectVideos(pageVideos);
     const items = list.slice(0, opts.max);
-    S.found = items.length;
+    S.found = items.length + pageVideos.size;
     const done = new Set();
     let n = 0;
     for (const it of items) {
@@ -315,24 +402,66 @@
       n++;
       S.phase = `Opening photo ${n} of ${items.length}…`;
       report();
-      let url = null;
+      let found = null;
       const href = it.link && it.link.href;
       try {
-        if (href && IMG_EXT.test(href)) url = href;
-        else if (href && /^https?:/.test(href) && !href.startsWith(location.href.split('#')[0] + '#')) url = await bigFromPage(href, it.thumb);
-      } catch (e) { url = null; }
-      if (!url && !href && document.contains(it.img)) {
-        try { url = await bigFromLightbox(it.img); } catch (e) { url = null; }
+        if (href && IMG_EXT.test(href)) found = { url: href, kind: 'image' };
+        else if (href && VIDEO_EXT.test(href)) found = opts.videos ? { url: href, kind: 'video' } : null;
+        else if (href && /^https?:/.test(href) && !href.startsWith(location.href.split('#')[0] + '#')) found = await bigFromPage(href, it.thumb, opts.videos);
+      } catch (e) { found = null; }
+      if (!found && !href && document.contains(it.img)) {
+        try { found = await bigFromLightbox(it.img, opts.videos); } catch (e) { found = null; }
       }
-      url = upgrade(url || it.thumb);
+      const url = upgrade((found && found.url) || it.thumb);
+      const kind = found ? found.kind : 'image';
       if (done.has(url)) { S.skipped++; continue; }
       done.add(url);
-      await emit(url, { caption: it.img.alt || '' });
+      await emit(url, { caption: it.img.alt || '', kind });
+      await sleep(opts.delay);
+    }
+    for (const v of pageVideos.values()) {
+      if (S.stop) break;
+      const url = upgrade(v.url);
+      if (done.has(url)) continue;
+      done.add(url);
+      S.phase = 'Saving the videos on this page…';
+      await emit(url, { caption: v.caption, kind: 'video' });
       await sleep(opts.delay);
     }
   }
 
   // ---------- Reddit mode ----------
+  // Reddit videos: Reddit keeps the picture and the sound in separate files (DASH). When the post data offers a
+  // ready-made MP4 with sound ("packaged media"), use that; otherwise save the video and, next to it, its sound file.
+  function redditVideo(d) {
+    const pm = d.packaged_media && d.packaged_media.playback_mp4s && d.packaged_media.playback_mp4s.permutations;
+    if (Array.isArray(pm) && pm.length) {
+      const best = pm.map((p) => p.source || {}).filter((s) => s.url).sort((a, b) => (b.height || 0) - (a.height || 0))[0];
+      if (best) return { url: best.url, kind: 'video' };
+    }
+    const rv = (d.secure_media && d.secure_media.reddit_video) || (d.media && d.media.reddit_video) ||
+      (d.preview && d.preview.reddit_video_preview);
+    if (!rv || !rv.fallback_url) return null;
+    const url = rv.fallback_url.split('?')[0];
+    const base = url.replace(/\/[^/]+$/, '');
+    const audio = rv.has_audio === false ? [] :
+      ['DASH_AUDIO_128.mp4', 'DASH_AUDIO_64.mp4', 'DASH_audio.mp4', 'audio'].map((f) => `${base}/${f}`);
+    return { url, kind: 'video', audio };
+  }
+
+  // Everything savable in one post: [{ url, kind, audio? }]
+  function redditMedia(d, videos) {
+    if (!d) return [];
+    if (d.crosspost_parent_list && d.crosspost_parent_list.length) return redditMedia(d.crosspost_parent_list[0], videos);
+    if (d.is_video || (d.secure_media && d.secure_media.reddit_video)) {
+      const v = videos ? redditVideo(d) : null;
+      return v ? [v] : [{ skippedVideo: true }];
+    }
+    const url = d.url_overridden_by_dest || d.url || '';
+    if (/\.gifv(\?|$)/i.test(url) || VIDEO_EXT.test(url)) return videos ? [{ url: upgrade(url), kind: 'video' }] : [{ skippedVideo: true }];
+    return redditImages(d).map((u) => ({ url: u, kind: VIDEO_EXT.test(u) ? 'video' : 'image' }));
+  }
+
   function redditImages(d) {
     if (!d) return [];
     if (d.crosspost_parent_list && d.crosspost_parent_list.length) return redditImages(d.crosspost_parent_list[0]);
@@ -374,7 +503,7 @@
         for (const c of (listing.data && listing.data.children) || []) {
           if (c.kind !== 't3') continue;
           posts.push(c.data);
-          count += redditImages(c.data).length;
+          count += redditMedia(c.data, opts.videos).filter((m) => !m.skippedVideo).length;
         }
         after = isPost ? null : listing.data.after;
         pages++;
@@ -395,10 +524,15 @@
     let total = 0;
     S.phase = 'Saving…';
     for (const p of posts) {
-      const imgs = redditImages(p);
+      const all = redditMedia(p, opts.videos);
+      if (all.some((m) => m.skippedVideo)) { S.videos++; report(); }
+      const imgs = all.filter((m) => !m.skippedVideo);
       for (let i = 0; i < imgs.length; i++) {
         if (S.stop || total >= opts.max) return;
-        await emit(imgs[i], { id: p.id + (imgs.length > 1 ? '-' + (i + 1) : ''), caption: p.title, subreddit: p.subreddit, author: p.author, date: new Date(p.created_utc * 1000).toISOString().slice(0, 10) });
+        await emit(imgs[i].url, {
+          id: p.id + (imgs.length > 1 ? '-' + (i + 1) : ''), kind: imgs[i].kind, audio: imgs[i].audio,
+          caption: p.title, subreddit: p.subreddit, author: p.author, date: new Date(p.created_utc * 1000).toISOString().slice(0, 10)
+        });
         total++;
         await sleep(opts.delay);
       }
@@ -464,6 +598,54 @@
   }
 
   // ----- Facebook: make a complete list first, then save every photo on it -----
+  // Facebook video ids: /videos/123, /watch/?v=123, /reel/123
+  function fbVideoId(href = location.href) {
+    try {
+      const u = new URL(href, location.href);
+      if (!/facebook\.com$/.test(u.hostname)) return null;
+      const v = u.pathname.startsWith('/watch') && u.searchParams.get('v');
+      if (v && /^\d{6,}$/.test(v)) return v;
+      const m = u.pathname.match(/\/(?:videos|reel)\/(?:[^/]+\/)*?(\d{6,})\/?$/);
+      return m ? m[1] : null;
+    } catch (e) { return null; }
+  }
+
+  function fbGridVideoLinks() {
+    const out = [];
+    document.querySelectorAll('a[href]').forEach((a) => {
+      if (a.closest('[role="dialog"]')) return;
+      const id = fbVideoId(a.href);
+      if (!id) return;
+      const media = a.querySelector('img, video');
+      if (!media) return;
+      const r = media.getBoundingClientRect();
+      if (Math.max(r.width, r.height) < 80) return;
+      out.push({ id, a });
+    });
+    return out;
+  }
+
+  // The full-quality MP4 (with sound) of a video, when this page was loaded on it
+  function fbVideoFromScripts(id) {
+    const text = [...document.querySelectorAll('script')].map((s) => s.textContent).join('\n');
+    for (const key of ['browser_native_hd_url', 'browser_native_sd_url', 'playable_url_quality_hd', 'playable_url']) {
+      const re = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)+)"`, 'g');
+      let m;
+      while ((m = re.exec(text))) {
+        const around = text.slice(Math.max(0, m.index - 5000), m.index + 5000);
+        if (!id || around.includes(id)) { try { return JSON.parse(`"${m[1]}"`); } catch (e) {} }
+      }
+    }
+    return null;
+  }
+
+  // Save one Facebook video: straight away if this page has its file, otherwise the panel looks it up.
+  async function fbEmitVideo(id, caption) {
+    const direct = fbVideoFromScripts(id);
+    if (direct) await emit(direct, { id, caption: caption || '', kind: 'video' });
+    else await emit(`https://www.facebook.com/watch/?v=${id}`, { id, caption: caption || '', kind: 'video', resolve: 'fbvideo' });
+  }
+
   function fbGridLinks() {
     const out = [];
     document.querySelectorAll('a[href]').forEach((a) => {
@@ -479,20 +661,23 @@
     return out;
   }
 
-  async function fbScanAll(opts) {
+  async function fbScanAll(opts, videoIds = []) {
     const order = [];
     const ids = new Set();
+    const vids = new Set();
     let stable = 0, last = -1, lastH = -1;
-    while (!S.stop && stable < 5 && order.length < opts.max) {
+    while (!S.stop && stable < 5 && order.length + videoIds.length < opts.max) {
       await gate();
       for (const { id } of fbGridLinks()) if (!ids.has(id)) { ids.add(id); order.push(id); }
-      S.found = S.total = order.length;
-      S.phase = `Finding every photo… ${order.length} found`;
+      if (opts.videos) for (const { id } of fbGridVideoLinks()) if (!vids.has(id) && !ids.has(id)) { vids.add(id); videoIds.push(id); }
+      S.found = S.total = order.length + videoIds.length;
+      S.phase = `Finding everything… ${order.length} photos` + (opts.videos ? `, ${videoIds.length} videos` : '');
       report();
       const h = document.documentElement.scrollHeight;
-      if (order.length === last && h === lastH) stable++; else { stable = 0; last = order.length; lastH = h; }
+      const seen = order.length + videoIds.length;
+      if (seen === last && h === lastH) stable++; else { stable = 0; last = seen; lastH = h; }
       // scroll both the window and the last photo into view - Facebook loads more when the end is visible
-      const links = fbGridLinks();
+      const links = [...fbGridLinks(), ...fbGridVideoLinks()];
       if (links.length) links[links.length - 1].a.scrollIntoView({ block: 'end' });
       window.scrollTo(0, document.documentElement.scrollHeight);
       await sleep(stable ? 2000 : 1300);
@@ -547,6 +732,11 @@
     const img = await fbSettledImage(prevSrc);
     const src = img ? img.currentSrc || img.src : null;
     if (src) { await emit(src, { id, caption: fbCaption() }); saved.add(id); }
+    else if (job.opts.videos && document.querySelector('[role="dialog"] video, [role="main"] video')) {
+      // a video in the photo viewer: save its MP4
+      await fbEmitVideo(fbVideoId() || id, fbCaption());
+      saved.add(id);
+    }
     else { S.videos++; saved.add(id); report(); }
     return src;
   }
@@ -566,14 +756,27 @@
     const saved = new Set((opts.resume && opts.resume.saved) || []);
     const resuming = !!opts.resume;
     let list = [];
+    const videoIds = [];
 
-    // 1) Make the full list by scrolling the page (album, Photos tab, profile, group…)
-    if (!fbIsOpen()) list = await fbScanAll(opts);
+    // A single video's own page (/videos/…, /watch/?v=…, /reel/…): save that video
+    const pageVideo = !fbIsOpen() && fbVideoId(location.href);
+    if (pageVideo && !fbGridLinks().length) {
+      if (!opts.videos) { S.phase = 'This is a video - turn on "Include videos" to save it.'; return; }
+      S.found = S.total = 1;
+      S.phase = 'Saving this video…';
+      report(true);
+      if (!saved.has(pageVideo)) await fbEmitVideo(pageVideo, document.title);
+      S.phase = 'Finished';
+      return;
+    }
+
+    // 1) Make the full list by scrolling the page (album, Photos tab, Videos tab, profile, group…)
+    if (!fbIsOpen()) list = await fbScanAll(opts, videoIds);
     const gridUrl = fbIsOpen() ? null : location.href;
 
     // 2) Fast pass: open a photo and step through the viewer with "Next"
     //    (skipped when resuming from a grid - then the check-the-list pass below does the rest)
-    const doWalk = !(resuming && list.length);
+    const doWalk = !(resuming && list.length) && (fbIsOpen() || list.length > 0);
     if (doWalk && !fbIsOpen()) {
       const first = list.length && fbGridLinks().find((l) => l.id === list[0]);
       if (!first) { S.phase = 'No photos found here. Open an album or a Photos tab, then press Start.'; return; }
@@ -641,10 +844,34 @@
     } else if (fbIsOpen() && gridUrl) {
       await fbClose();
     }
-    if (!S.stop) S.phase = list.length
-      ? `Finished - ${list.filter((x) => saved.has(x)).length} of ${list.length} photos on the page saved` + (saved.size > list.length ? ` (+${saved.size - list.length} more from the album)` : '')
+    // 4) Videos found on the page (Videos tab, videos in an album)
+    const videosLeft = videoIds.filter((v) => !saved.has(v));
+    if (videosLeft.length && !S.stop) {
+      if (fbIsOpen() && gridUrl) await fbClose();
+      let i = 0;
+      for (const vid of videosLeft) {
+        if (S.stop || saved.size >= opts.max) break;
+        await gate();
+        i++;
+        S.phase = `Saving videos… ${i} of ${videosLeft.length}`;
+        report();
+        await fbEmitVideo(vid, '');
+        saved.add(vid);
+        await sleep(opts.delay);
+      }
+    }
+    if (!list.length && !videoIds.length && !S.stop && !fbIsOpen() && !saved.size) {
+      S.phase = 'No photos or videos found here. Open an album, a Photos or Videos tab, then press Start.';
+      return;
+    }
+    const vidsDone = videoIds.filter((v) => saved.has(v)).length;
+    const extra = saved.size - list.filter((x) => saved.has(x)).length - vidsDone;
+    if (!S.stop) S.phase = list.length || videoIds.length
+      ? 'Finished - ' + [list.length ? `${list.filter((x) => saved.has(x)).length} of ${list.length} photos` : '',
+          videoIds.length ? `${vidsDone} of ${videoIds.length} videos` : ''].filter(Boolean).join(' and ') + ' on the page saved' +
+        (extra > 0 ? ` (+${extra} more from the album)` : '')
       : 'Finished';
-    if (saved.size <= 1 && !list.length && !S.stop) S.phase = 'Only one photo here - there was no "next photo" to go to.';
+    if (saved.size <= 1 && !list.length && !videoIds.length && !S.stop) S.phase = 'Only one photo here - there was no "next photo" to go to.';
   }
 
   // ---------- Instagram ----------
@@ -683,6 +910,52 @@
     else pressRight();
   }
 
+  // Instagram's own web-app data for a post: full-size photos and video files, every carousel slide included.
+  // Returns [{ url, kind, caption }] or null when it isn't available (then the on-screen method is used).
+  const IG_APP_ID = '936619743392459'; // the id instagram.com's own web app sends
+  function igMediaId(code) {
+    const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    let id = 0n;
+    for (const ch of code.slice(0, 11)) {
+      const i = abc.indexOf(ch);
+      if (i < 0) return null;
+      id = id * 64n + BigInt(i);
+    }
+    return id.toString();
+  }
+
+  async function igApiMedia(code) {
+    const pk = igMediaId(code);
+    if (!pk) return null;
+    try {
+      const res = await fetch(`/api/v1/media/${pk}/info/`, {
+        credentials: 'include',
+        headers: { 'X-IG-App-ID': IG_APP_ID, 'X-Requested-With': 'XMLHttpRequest' }
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const item = data && data.items && data.items[0];
+      if (!item) return null;
+      const caption = (item.caption && item.caption.text) || '';
+      const best = (m) => {
+        if (m.video_versions && m.video_versions.length) {
+          const v = [...m.video_versions].sort((a, b) => (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0))[0];
+          return { url: v.url, kind: 'video' };
+        }
+        const c = m.image_versions2 && m.image_versions2.candidates;
+        if (c && c.length) {
+          const p = [...c].sort((a, b) => (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0))[0];
+          return { url: p.url, kind: 'image' };
+        }
+        return null;
+      };
+      const parts = (item.carousel_media && item.carousel_media.length ? item.carousel_media : [item]).map(best).filter(Boolean);
+      return parts.length ? parts.map((p) => ({ ...p, caption })) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   async function runInstagram(opts) {
     const ok = await openFirst('a[href*="/p/"], a[href*="/reel/"]', igCode);
     if (!ok) { S.phase = 'No posts found. Open a profile or a post, then press Start.'; return; }
@@ -698,16 +971,27 @@
       report();
       await sleep(900);
       const root = igPostRoot();
-      const imgs = new Map();
-      if (root) {
-        igCollect(root, imgs);
-        for (let i = 0; i < 20 && !S.stop && igCarouselNext(root); i++) { await sleep(700); igCollect(root, imgs); }
+      // 1) Instagram's own data (full size, videos, every slide)
+      let media = await igApiMedia(code);
+      if (media && !opts.videos) {
+        const n = media.length;
+        media = media.filter((m) => m.kind !== 'video');
+        if (media.length < n) { S.videos += n - media.length; report(); }
       }
-      if (!imgs.size) { S.videos++; report(); }
+      // 2) otherwise read the post on screen, clicking through its slides (photos only)
+      if (!media) {
+        const imgs = new Map();
+        if (root) {
+          igCollect(root, imgs);
+          for (let i = 0; i < 20 && !S.stop && igCarouselNext(root); i++) { await sleep(700); igCollect(root, imgs); }
+        }
+        media = [...imgs.values()].map((it) => ({ url: it.url, kind: 'image', caption: it.alt }));
+        if (root && root.querySelector('video')) { S.videos++; report(); }
+      }
       let i = 0;
-      for (const it of imgs.values()) {
+      for (const it of media) {
         i++;
-        await emit(it.url, { id: imgs.size > 1 ? `${code}-${i}` : code, caption: it.alt });
+        await emit(it.url, { id: media.length > 1 ? `${code}-${i}` : code, caption: it.caption, kind: it.kind });
         saved++;
       }
       let moved = null;
@@ -733,7 +1017,7 @@
       else if (o.mode === 'viewer' && SITE === 'instagram') await runInstagram(o);
       else if (o.mode === 'open') await runOpen(o);
       else await runPage(o);
-      if (!/^(No |Only one|The KeepHawk panel|Facebook did not|Finished - )/.test(S.phase)) S.phase = S.stop ? 'Stopped' : 'Finished';
+      if (!/^(No |Only one|The KeepHawk panel|Facebook did not|Finished - |This is a video)/.test(S.phase)) S.phase = S.stop ? 'Stopped' : 'Finished';
     } catch (e) {
       S.phase = 'Error: ' + e.message;
     }
