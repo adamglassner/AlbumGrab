@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const DEFAULTS = {
   saveMode: 'folder', folderName: '', perAlbum: true, naming: 'num_id', delay: 700, max: 5000,
   minSize: 120, skipExisting: true, scroll: true, csv: false, overlay: true,
-  types: ['jpg', 'png', 'webp', 'gif', 'other'], modes2: {}, videos: true, hoverButton: true
+  types: ['jpg', 'png', 'webp', 'gif', 'other'], modes2: {}, videos: true, hoverButton: true, hoverSites: {}
 };
 
 const MODES = {
@@ -57,7 +57,9 @@ function bindSettingsUI() {
   $('naming').onchange = () => save({ naming: $('naming').value });
   $('max').onchange = () => save({ max: Math.max(1, +$('max').value || DEFAULTS.max) });
   $('minSize').onchange = () => save({ minSize: Math.max(0, +$('minSize').value || 0) });
-  for (const k of ['skipExisting', 'scroll', 'csv', 'overlay', 'videos', 'hoverButton']) $(k).onchange = () => save({ [k]: $(k).checked });
+  for (const k of ['skipExisting', 'scroll', 'csv', 'overlay', 'videos']) $(k).onchange = () => save({ [k]: $(k).checked });
+  $('hoverButton').onchange = () => { save({ hoverButton: $('hoverButton').checked }); renderQuickSaveSites(); };
+  segBind('qsSiteSeg', (v) => setSiteRule(qsSite, v === 'on'));
   document.querySelectorAll('#types input').forEach((c) => {
     c.onchange = () => save({ types: [...document.querySelectorAll('#types input:checked')].map((x) => x.value) });
   });
@@ -108,12 +110,77 @@ async function currentTab() {
   }
 }
 
+// ---------------- save button: per-site setting ----------------
+let qsSite = null; // the current tab's site, e.g. "facebook.com"
+
+function siteOf(url) {
+  try { const u = new URL(url); return /^https?:$/.test(u.protocol) ? u.hostname.replace(/^www\./, '') : null; } catch (e) { return null; }
+}
+
+function setSiteRule(site, on) {
+  if (!site) return;
+  const sites = { ...(settings.hoverSites || {}) };
+  if (on === null) delete sites[site]; else sites[site] = on;
+  save({ hoverSites: sites });
+  renderQuickSaveSites();
+}
+
+function renderQuickSaveSites() {
+  const sites = settings.hoverSites || {};
+  const all = settings.hoverButton !== false;
+  // this site
+  $('qsSiteRow').classList.toggle('hidden', !qsSite);
+  if (qsSite) {
+    const own = sites[qsSite];
+    const on = typeof own === 'boolean' ? own : all;
+    $('qsSiteName').textContent = qsSite;
+    segSet('qsSiteSeg', on ? 'on' : 'off');
+    const note = $('qsSiteNote');
+    if (typeof own === 'boolean') {
+      note.innerHTML = 'Set for this site · <a id="qsSiteReset">Use the all-sites setting</a>';
+      $('qsSiteReset').onclick = () => setSiteRule(qsSite, null);
+    } else {
+      note.textContent = all ? 'Same as all sites' : 'Same as all sites (off)';
+    }
+  }
+  // sites with their own setting
+  const names = Object.keys(sites).sort();
+  $('qsSitesBox').classList.toggle('hidden', names.length === 0);
+  $('qsSitesCount').textContent = names.length;
+  const list = $('qsSitesList');
+  list.innerHTML = '';
+  for (const name of names) {
+    const row = document.createElement('div');
+    row.className = 'site-item';
+    row.innerHTML = '<span class="s-name"></span><button class="s-state"></button><button class="s-del" title="Remove - use the all-sites setting">✕</button>';
+    row.querySelector('.s-name').textContent = name;
+    const st = row.querySelector('.s-state');
+    st.textContent = sites[name] ? 'Shown' : 'Hidden';
+    st.className = 's-state ' + (sites[name] ? 'on' : 'off');
+    st.title = 'Click to switch';
+    st.onclick = () => setSiteRule(name, !sites[name]);
+    row.querySelector('.s-del').onclick = () => setSiteRule(name, null);
+    list.appendChild(row);
+  }
+}
+
+// the ✕ on a page's save button changes the setting too: keep the panel in step
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area !== 'local') return;
+  if (ch.hoverSites) settings.hoverSites = ch.hoverSites.newValue || {};
+  if (ch.hoverButton) { settings.hoverButton = ch.hoverButton.newValue !== false; $('hoverButton').checked = settings.hoverButton; }
+  if (ch.hoverSites || ch.hoverButton) renderQuickSaveSites();
+});
+
 async function refreshTab() {
   if (job && job.running) return; // stay on the tab we're downloading from
   tab = await currentTab();
   info = null;
+  qsSite = tab ? siteOf(tab.url || '') : null;
+  renderQuickSaveSites();
   const bad = !tab || !/^https?:/.test(tab.url || '') || /chromewebstore\.google\.com|microsoftedge\.microsoft\.com\/addons/.test(tab.url || '');
   $('pageCard').classList.toggle('bad', bad);
+  if (bad && qsSite) { qsSite = null; renderQuickSaveSites(); }
   if (bad) {
     $('siteChip').textContent = '-';
     $('siteIcon').textContent = '🚫';
@@ -728,5 +795,6 @@ chrome.windows.onFocusChanged.addListener(() => { clearTimeout(infoTimer); infoT
   await loadSettings();
   bindSettingsUI();
   refreshSaveUI();
+  renderQuickSaveSites();
   await refreshTab();
 })();

@@ -45,7 +45,12 @@ On any site, point at a photo or video and a small **⬇ Save** button appears i
 - Quick saves go into a **Quick saves** folder inside the place chosen under *Save to*. If KeepHawk can't use that folder right now (for example, after restarting the browser, before you've pressed Start once), they go to `Downloads\KeepHawk\Quick saves` instead.
 - The button turns green with **Saved**, or orange with **Can't save**. Point at an orange button to see why, for example a streamed video with no single file.
 
-Turn it on or off in the KeepHawk panel with **Show a save button when I point at a photo or video**. It's on by default.
+**Turning it on or off**, in the KeepHawk panel's *Save button on photos & videos* card:
+
+- **Show it on all sites** is the main switch, and it's on by default.
+- **On this site:** choose **Show** or **Hide** for the site you're on. A site's own setting wins over the main switch. That means you can hide the button on a few sites, or turn it off everywhere and show it on just the sites you pick.
+- **Sites with their own setting** lists every site you've changed. Click **Shown** or **Hidden** to switch it, or ✕ to go back to the all-sites setting.
+- **On the page itself:** point at the Save button and a small **✕** appears next to it. Click it to hide the button on that site. A notice offers **Undo**.
 
 ## Videos
 

@@ -1079,7 +1079,10 @@
   }
 
   // ---------- Quick save: the save button on photos and videos ----------
-  const QS = { enabled: false, host: null, btn: null, label: null, target: null, hideTimer: null, raf: 0, busy: false, x: -1, y: -1 };
+  const QS = { enabled: false, host: null, btn: null, wrap: null, label: null, target: null, hideTimer: null, raf: 0, busy: false, x: -1, y: -1,
+    global: true, sites: {} };
+  // This site's name for the per-site setting ("www." doesn't count)
+  const QS_SITE = host.replace(/^www\./, '');
   const QS_MIN = 120; // smallest photo/video (px) that gets the button
 
   function qsBuild() {
@@ -1101,15 +1104,58 @@
       .s{width:14px;height:14px;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;animation:r .8s linear infinite;display:none}
       .b.busy .s{display:block}.b.busy svg{display:none}
       @keyframes r{to{transform:rotate(360deg)}}
+      .w{display:flex;align-items:center;gap:6px}
+      .x{width:24px;height:24px;border-radius:50%;border:0;cursor:pointer;padding:0;display:grid;place-items:center;
+         background:rgba(20,22,28,.7);color:#fff;font:700 13px/1 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+         box-shadow:0 2px 8px rgba(0,0,0,.3);opacity:0;transform:scale(.8);transition:opacity .15s, transform .15s;pointer-events:none}
+      .w:hover .x{opacity:1;transform:none;pointer-events:auto}
+      .x:hover{background:#d9480f}
     </style>
-    <button class="b" title="Save with KeepHawk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg><span class="s"></span><span class="t">Save</span></button>`;
+    <div class="w"><button class="x" title="Hide the save button on this site">✕</button><button class="b" title="Save with KeepHawk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg><span class="s"></span><span class="t">Save</span></button></div>`;
     const btn = root.querySelector('.b');
-    btn.addEventListener('mouseenter', () => clearTimeout(QS.hideTimer));
-    btn.addEventListener('mouseleave', () => qsScheduleHide());
+    const wrap = root.querySelector('.w');
+    const x = root.querySelector('.x');
+    wrap.addEventListener('mouseenter', () => clearTimeout(QS.hideTimer));
+    wrap.addEventListener('mouseleave', () => qsScheduleHide());
     btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); qsSave(); }, true);
-    ['mousedown', 'mouseup', 'pointerdown', 'pointerup'].forEach((t) => btn.addEventListener(t, (e) => e.stopPropagation(), true));
+    x.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); qsHideOnSite(); }, true);
+    ['mousedown', 'mouseup', 'pointerdown', 'pointerup'].forEach((t) => wrap.addEventListener(t, (e) => e.stopPropagation(), true));
     document.documentElement.appendChild(host);
-    QS.host = host; QS.btn = btn; QS.label = root.querySelector('.t');
+    QS.host = host; QS.btn = btn; QS.wrap = wrap; QS.label = root.querySelector('.t');
+  }
+
+  // "✕" on the button: hide it on this site, with a short notice that can undo it
+  async function qsHideOnSite() {
+    const { hoverSites = {} } = await chrome.storage.local.get('hoverSites');
+    await chrome.storage.local.set({ hoverSites: { ...hoverSites, [QS_SITE]: false } });
+    qsToast(`Save button hidden on ${QS_SITE}`, 'Undo', async () => {
+      const { hoverSites: now = {} } = await chrome.storage.local.get('hoverSites');
+      const next = { ...now };
+      if (hoverSites[QS_SITE] === undefined) delete next[QS_SITE]; else next[QS_SITE] = hoverSites[QS_SITE];
+      await chrome.storage.local.set({ hoverSites: next });
+    });
+  }
+
+  function qsToast(text, action, onAction) {
+    const old = document.getElementById('keephawk-toast');
+    if (old) old.remove();
+    const t = document.createElement('div');
+    t.id = 'keephawk-toast';
+    t.style.cssText = 'all:initial;position:fixed;z-index:2147483647;left:50%;bottom:24px;transform:translateX(-50%);';
+    const r = t.attachShadow({ mode: 'closed' });
+    r.innerHTML = `<style>
+      .n{display:flex;align-items:center;gap:14px;padding:10px 12px 10px 16px;border-radius:12px;background:rgba(20,22,28,.92);color:#fff;
+         font:500 13px/1.3 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.35);animation:in .2s}
+      .n small{display:block;color:#aab0bd;font-size:11.5px;margin-top:2px}
+      button{border:0;border-radius:8px;padding:6px 12px;cursor:pointer;font:600 12.5px inherit;background:#3b6cf6;color:#fff}
+      @keyframes in{from{opacity:0;transform:translateY(8px)}}
+    </style><div class="n"><div><span class="m"></span><small>Turn it back on in the KeepHawk panel</small></div><button></button></div>`;
+    r.querySelector('.m').textContent = text;
+    const b = r.querySelector('button');
+    b.textContent = action;
+    b.onclick = () => { onAction(); t.remove(); };
+    document.documentElement.appendChild(t);
+    setTimeout(() => t.remove(), 6000);
   }
 
   function qsSet(state, text) {
@@ -1149,7 +1195,7 @@
     if (QS.host) QS.host.style.display = 'none';
   }
   function qsPointerStillThere() {
-    if (QS.btn && QS.btn.matches(':hover')) return true;
+    if (QS.wrap && QS.wrap.matches(':hover')) return true;
     if (!QS.target) return false;
     const r = QS.target.getBoundingClientRect();
     return QS.x >= r.left && QS.x <= r.right && QS.y >= r.top && QS.y <= r.bottom;
@@ -1173,6 +1219,12 @@
         qsPlace();
       } else if (QS.target) qsScheduleHide();
     });
+  }
+
+  // On for this site? A site's own setting wins over "all sites".
+  function qsApply() {
+    const own = QS.sites[QS_SITE];
+    qsSetEnabled(typeof own === 'boolean' ? own : QS.global);
   }
 
   function qsSetEnabled(on) {
@@ -1271,8 +1323,15 @@
   }
 
   try {
-    chrome.storage.local.get({ hoverButton: true }).then((s) => qsSetEnabled(s.hoverButton)).catch(() => {});
-    chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.hoverButton) qsSetEnabled(ch.hoverButton.newValue); });
+    chrome.storage.local.get({ hoverButton: true, hoverSites: {} }).then((s) => {
+      QS.global = s.hoverButton !== false; QS.sites = s.hoverSites || {}; qsApply();
+    }).catch(() => {});
+    chrome.storage.onChanged.addListener((ch, area) => {
+      if (area !== 'local' || (!ch.hoverButton && !ch.hoverSites)) return;
+      if (ch.hoverButton) QS.global = ch.hoverButton.newValue !== false;
+      if (ch.hoverSites) QS.sites = ch.hoverSites.newValue || {};
+      qsApply();
+    });
   } catch (e) { /* extension reloaded */ }
   document.addEventListener('mousemove', qsOnMove, { passive: true, capture: true });
   window.addEventListener('scroll', () => { if (QS.target) qsPlace(); }, { passive: true, capture: true });
